@@ -39,6 +39,9 @@ pub struct FormatMetadataDoc {
     pub sample_rate_hz: Option<u32>,
     #[serde(default)]
     pub source: Option<String>,
+    /// Start of the recording file, RFC 3339 UTC.
+    #[serde(default)]
+    pub created_at: Option<String>,
     #[serde(default)]
     pub statics: Option<serde_json::Value>,
 }
@@ -54,6 +57,7 @@ impl FormatMetadataDoc {
             statics_record_schema: None,
             sample_rate_hz: None,
             source: None,
+            created_at: None,
             statics: None,
         }
     }

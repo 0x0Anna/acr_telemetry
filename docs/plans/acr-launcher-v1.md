@@ -355,3 +355,18 @@ closes (`stop_running_children`). `telemetry_bridge_panel::stop_file_path` and
 reuse them instead of re-deriving the path a third/fourth time. Best-effort: doesn't wait
 for the children to actually exit (they each poll for the stop file on their own ~1s
 schedule), but that matches every existing Stop button's behavior already.
+
+## Update (2026-12-29: status JSON, Recordings and Setups tabs, Linux build)
+
+- **`--status-json`** is done: schema in `docs/STATUS_JSON.md`, code in `src/status.rs`. The
+  recorder, track match, bridge and analysis-serve panels use it through `status_pill.rs`
+  and fall back to the old text matching for tools that don't print it.
+- **Recordings tab** (`recordings.rs`, `recordings_panel.rs`): list, search, sort, export,
+  label and notes, delete, "Open in Shakedown Engineer" (`sde.rs`).
+- **Setups tab** (`savegame.rs`, `setups_panel.rs`): read-only view of the game's saved setups.
+- The launcher builds and its tests run on Linux. `.github/workflows/test.yml` runs the
+  workspace tests on Windows and Linux.
+- Fixed: the Export tab's SQLite path and output folder were never written to
+  `acr_recorder.toml`.
+
+**Backlog now**: HID device-sharing with the game.

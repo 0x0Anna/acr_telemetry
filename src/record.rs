@@ -8,6 +8,7 @@ use rkyv::{Archive, Deserialize, Serialize};
 
 /// 3D vector (rkyv-compatible).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 pub struct Vector3fRecord {
     pub x: f32,
@@ -17,6 +18,7 @@ pub struct Vector3fRecord {
 
 /// Per-wheel values (rkyv-compatible).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 pub struct WheelsRecord {
     pub front_left: f32,
@@ -27,6 +29,7 @@ pub struct WheelsRecord {
 
 /// Tyre contact points (rkyv-compatible).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 pub struct ContactPointRecord {
     pub front_left: Vector3fRecord,
@@ -37,6 +40,7 @@ pub struct ContactPointRecord {
 
 /// Car damage (rkyv-compatible).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 pub struct CarDamageRecord {
     pub front: f32,
@@ -48,6 +52,7 @@ pub struct CarDamageRecord {
 
 /// Complete physics snapshot for recording at ~333 Hz.
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 pub struct PhysicsRecord {
     pub packet_id: i32,
@@ -433,6 +438,7 @@ pub fn ensure_capture_times(records: &mut [PhysicsRecord], sample_rate_hz: u32) 
 
 /// Static session/car configuration (captured once per recording).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct StaticsRecord {
@@ -496,6 +502,7 @@ impl StaticsRecord {
 
 /// Graphics/session data snapshot (~60 Hz).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct GraphicsRecord {
@@ -707,11 +714,163 @@ impl GraphicsRecord {
     }
 }
 
-/// Shared fixtures for unit tests.
-#[cfg(test)]
-pub(crate) mod test_support {
-    use super::PhysicsRecord;
-    pub(crate) fn minimal_physics_record() -> PhysicsRecord {
+/// Shared fixtures for tests, in other crates through the `test-support` feature.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::{GraphicsRecord, PhysicsRecord, StaticsRecord};
+
+    pub fn statics_record(track: &str, car: &str, name: &str, surname: &str, nick: &str) -> StaticsRecord {
+        StaticsRecord {
+            sm_version: "1.9".into(),
+            ac_version: "0.7".into(),
+            number_of_sessions: 1,
+            num_cars: 1,
+            track: track.into(),
+            sector_count: 3,
+            player_name: name.into(),
+            player_surname: surname.into(),
+            player_nick: nick.into(),
+            car_model: car.into(),
+            max_rpm: 8000,
+            max_fuel: 60.0,
+            penalty_enabled: false,
+            aid_fuel_rate: 0.0,
+            aid_tyre_rate: 0.0,
+            aid_mechanical_damage: 0.0,
+            aid_stability: 0.0,
+            aid_auto_clutch: false,
+            pit_window_start: 0,
+            pit_window_end: 0,
+            is_online: false,
+            dry_tyres_name: String::new(),
+            wet_tyres_name: String::new(),
+            track_spline_length: 0.0,
+        }
+    }
+
+    pub fn minimal_graphics_record() -> GraphicsRecord {
+        GraphicsRecord {
+            packet_id: 0,
+            status: 0,
+            session_type: 0,
+            session_index: 0,
+            current_time_str: String::new(),
+            last_time_str: String::new(),
+            best_time_str: String::new(),
+            last_sector_time_str: String::new(),
+            completed_lap: 0,
+            position: 0,
+            current_time: 0,
+            last_time: 0,
+            best_time: 0,
+            last_sector_time: 0,
+            number_of_laps: 0,
+            delta_lap_time_str: String::new(),
+            estimated_lap_time_str: String::new(),
+            delta_lap_time: 0,
+            estimated_lap_time: 0,
+            is_delta_positive: false,
+            is_valid_lap: false,
+            fuel_estimated_laps: 0.0,
+            distance_traveled: 0.0,
+            normalized_car_position: 0.0,
+            session_time_left: 0.0,
+            current_sector_index: 0,
+            is_in_pit: false,
+            is_in_pit_lane: false,
+            ideal_line_on: false,
+            mandatory_pit_done: false,
+            missing_mandatory_pits: 0,
+            penalty_time: 0.0,
+            penalty: 0,
+            flag: 0,
+            player_car_id: 0,
+            active_cars: 0,
+            car_coordinates_x: 0.0,
+            car_coordinates_y: 0.0,
+            car_coordinates_z: 0.0,
+            wind_speed: 0.0,
+            wind_direction: 0.0,
+            rain_intensity: 0,
+            rain_intensity_in_10min: 0,
+            rain_intensity_in_30min: 0,
+            track_grip_status: 0,
+            track_status: String::new(),
+            clock: 0.0,
+            tc_level: 0,
+            tc_cut_level: 0,
+            engine_map: 0,
+            abs_level: 0,
+            wiper_stage: 0,
+            driver_stint_total_time_left: 0,
+            driver_stint_time_left: 0,
+            rain_tyres: false,
+            rain_light: false,
+            flashing_light: false,
+            light_stage: 0,
+            direction_light_left: false,
+            direction_light_right: false,
+            tyre_compound: String::new(),
+            is_setup_menu_visible: false,
+            main_display_index: 0,
+            secondary_display_index: 0,
+            fuel_per_lap: 0.0,
+            used_fuel: 0.0,
+            exhaust_temp: 0.0,
+            gap_ahead: 0,
+            gap_behind: 0,
+            global_yellow: false,
+            global_yellow_s1: false,
+            global_yellow_s2: false,
+            global_yellow_s3: false,
+            global_white: false,
+            global_green: false,
+            global_chequered: false,
+            global_red: false,
+            mfd_tyre_set: 0,
+            mfd_fuel_to_add: 0.0,
+            mfd_tyre_pressure_fl: 0.0,
+            mfd_tyre_pressure_fr: 0.0,
+            mfd_tyre_pressure_rl: 0.0,
+            mfd_tyre_pressure_rr: 0.0,
+            current_tyre_set: 0,
+            strategy_tyre_set: 0,
+            replay_time_multiplier: 0.0,
+            surface_grip: 0.0,
+            i_split: 0,
+        }
+    }
+
+    /// Write a synthetic recording (physics, graphics and format sidecar) of
+    /// `seconds` at a steady 25 m/s, sampled the way the recorder does it.
+    pub fn write_recording(
+        path: &std::path::Path,
+        statics: Option<&StaticsRecord>,
+        seconds: f64,
+    ) -> std::io::Result<()> {
+        let mut recorder = crate::recorder::Recorder::new(path, statics, true)?;
+        let mut last_graphics = 0.0;
+        for i in 0..(seconds * 333.0) as i32 {
+            let t = f64::from(i) / 333.0;
+            let mut p = minimal_physics_record();
+            p.packet_id = i;
+            p.capture_time_sec = t;
+            p.speed_kmh = 90.0;
+            p.rpm = 5000;
+            recorder.record(p)?;
+            if t - last_graphics >= 0.016 {
+                last_graphics = t;
+                let mut g = minimal_graphics_record();
+                g.packet_id = i;
+                g.distance_traveled = (25.0 * t) as f32;
+                g.track_status = "damp, \"greasy\"".into();
+                recorder.record_graphics(g)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn minimal_physics_record() -> PhysicsRecord {
         use crate::record::{
             CarDamageRecord, ContactPointRecord, PhysicsRecord, Vector3fRecord, WheelsRecord,
         };

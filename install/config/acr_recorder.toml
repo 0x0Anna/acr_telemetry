@@ -15,6 +15,8 @@ distance_reset_cooldown_secs = 8
 [export]
 default_method = "sqlite"
 sqlite_db_path = "telemetry.db"
+# Directory for CSV/LD/SHP exports. Empty = next to the .rkyv file.
+output_dir = ""
 
 # MoTeC .ld: motec_profiles/<profile>.toml next to install dir (see motec_profiles/)
 [export.motec]

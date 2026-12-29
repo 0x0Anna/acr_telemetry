@@ -1,7 +1,7 @@
 //! Version-aware rkyv readers driven by binary header + companion `.json` (see `format_meta`).
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use rkyv::de::deserializers::SharedDeserializeMap;
@@ -18,6 +18,8 @@ use crate::record::{GraphicsRecord, PhysicsRecord, StaticsRecord};
 
 pub const PHYSICS_MAGIC: &[u8; 4] = b"ACCR";
 pub const GRAPHICS_MAGIC: &[u8; 4] = b"ACCG";
+/// Magic, version, sample rate and reserved bytes.
+const HEADER_LEN: u64 = 16;
 
 struct FileHeader {
     binary_version: u16,
@@ -88,19 +90,133 @@ fn resolve_graphics_schema(header: &FileHeader, meta: &FormatMetadataDoc) -> std
     Ok(schema)
 }
 
-fn deserialize_chunk<T>(chunk: &[u8]) -> Result<Vec<T>, std::io::Error>
+fn invalid(message: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message.into())
+}
+
+/// Decode one chunk. The bytes are validated first, so a damaged file or a
+/// sidecar naming the wrong schema is an error and never undefined behaviour.
+fn deserialize_chunk<T>(chunk: &[u8]) -> std::io::Result<Vec<T>>
 where
     T: rkyv::Archive,
-    Vec<T>: rkyv::Archive,
-    <Vec<T> as rkyv::Archive>::Archived: Deserialize<Vec<T>, SharedDeserializeMap>,
+    <Vec<T> as rkyv::Archive>::Archived: Deserialize<Vec<T>, SharedDeserializeMap>
+        + for<'a> rkyv::CheckBytes<rkyv::validation::validators::DefaultValidator<'a>>,
 {
     let mut aligned = AlignedVec::with_capacity(chunk.len());
     aligned.extend_from_slice(chunk);
-    let archived = unsafe { rkyv::archived_root::<Vec<T>>(aligned.as_ref()) };
+    let archived = rkyv::check_archived_root::<Vec<T>>(&aligned)
+        .map_err(|_| invalid("damaged chunk (contents don't match the record schema)"))?;
     let mut map = SharedDeserializeMap::new();
     archived
         .deserialize(&mut map)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+        .map_err(|e| invalid(e.to_string()))
+}
+
+/// Next length-prefixed chunk, or `None` at the end of the file. A last chunk
+/// that is cut off (the recorder or PC died while writing) also ends the file,
+/// so everything before it stays readable. `file_len` bounds the allocation
+/// when the length itself is damaged.
+fn read_chunk(reader: &mut BufReader<File>, file_len: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let mut len_buf = [0u8; 4];
+    if reader.read_exact(&mut len_buf).is_err() {
+        return Ok(None);
+    }
+    let chunk_len = u32::from_le_bytes(len_buf);
+    if chunk_len == 0 {
+        return Ok(None);
+    }
+    if u64::from(chunk_len) > file_len {
+        return Err(invalid("damaged chunk (length exceeds the file size)"));
+    }
+    let mut chunk = vec![0u8; chunk_len as usize];
+    match reader.read_exact(&mut chunk) {
+        Ok(()) => Ok(Some(chunk)),
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            eprintln!("Recording is cut off at the end; using the complete part.");
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn decode_physics(chunk: &[u8], schema: u32) -> std::io::Result<Vec<PhysicsRecord>> {
+    match schema {
+        PHYSICS_RECORD_SCHEMA_V1 => {
+            let v1: Vec<PhysicsRecordV1> = deserialize_chunk(chunk)?;
+            Ok(v1.into_iter().map(PhysicsRecord::from).collect())
+        }
+        PHYSICS_RECORD_SCHEMA_V2 => {
+            let v2: Vec<PhysicsRecordDiskV2> = deserialize_chunk(chunk)?;
+            Ok(v2.into_iter().map(PhysicsRecord::from).collect())
+        }
+        PHYSICS_RECORD_SCHEMA_V3 => deserialize_chunk(chunk),
+        other => Err(invalid(format!("unsupported physics_record_schema {other}"))),
+    }
+}
+
+/// When a recording file was created, from its companion JSON.
+pub fn load_created_at(path: impl AsRef<Path>) -> Option<String> {
+    load_sidecar(path.as_ref()).ok()?.created_at
+}
+
+/// Size and length of a physics recording, from its header, chunk lengths and
+/// first and last chunk only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhysicsSummary {
+    pub samples: u64,
+    /// First to last sample.
+    pub duration_secs: f64,
+}
+
+/// Summarize a physics recording without decoding all of it.
+pub fn summarize_physics(path: impl AsRef<Path>) -> std::io::Result<PhysicsSummary> {
+    let path = path.as_ref();
+    let meta = load_sidecar(path)?;
+    let file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    let mut reader = BufReader::new(file);
+    let header = read_file_header(&mut reader, PHYSICS_MAGIC)?;
+    let schema = resolve_physics_schema(&header, &meta)?;
+
+    // A chunk ends with its archived `Vec`: a relative pointer, then the
+    // element count, 4 bytes each.
+    let mut samples = 0u64;
+    let mut pos = HEADER_LEN;
+    let (mut first, mut last) = (None, None);
+    let mut word = [0u8; 4];
+    while pos + 4 <= file_len {
+        reader.seek(SeekFrom::Start(pos))?;
+        reader.read_exact(&mut word)?;
+        let len = u64::from(u32::from_le_bytes(word));
+        // Still being written, or cut off: count the complete chunks.
+        if len < 8 || pos + 4 + len > file_len {
+            break;
+        }
+        reader.seek(SeekFrom::Start(pos + len))?;
+        reader.read_exact(&mut word)?;
+        samples += u64::from(u32::from_le_bytes(word));
+        first.get_or_insert(pos);
+        last = Some(pos);
+        pos += 4 + len;
+    }
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok(PhysicsSummary { samples: 0, duration_secs: 0.0 });
+    };
+
+    let mut ends = Vec::new();
+    for (chunk_pos, want_first) in [(first, true), (last, false)] {
+        reader.seek(SeekFrom::Start(chunk_pos))?;
+        let chunk = read_chunk(&mut reader, file_len)?.unwrap_or_default();
+        let records = decode_physics(&chunk, schema)?;
+        ends.extend(if want_first { records.into_iter().next() } else { records.into_iter().last() });
+    }
+    // Older schemas have no capture times; this derives them from packet ids.
+    crate::record::ensure_capture_times(&mut ends, header.sample_rate_hz);
+    let duration_secs = match ends.as_slice() {
+        [a, b] => (b.capture_time_sec - a.capture_time_sec).max(0.0),
+        _ => 0.0,
+    };
+    Ok(PhysicsSummary { samples, duration_secs })
 }
 
 /// Load statics from companion JSON (schema v1 or v2).
@@ -129,37 +245,13 @@ pub fn read_physics(
     let path = path.as_ref();
     let meta = load_sidecar(path)?;
     let f = File::open(path)?;
+    let file_len = f.metadata()?.len();
     let mut reader = BufReader::new(f);
     let header = read_file_header(&mut reader, PHYSICS_MAGIC)?;
     let schema = resolve_physics_schema(&header, &meta)?;
     let mut records = Vec::new();
-    let mut len_buf = [0u8; 4];
-    while reader.read_exact(&mut len_buf).is_ok() {
-        let chunk_len = u32::from_le_bytes(len_buf) as usize;
-        if chunk_len == 0 {
-            break;
-        }
-        let mut chunk = vec![0u8; chunk_len];
-        reader.read_exact(&mut chunk)?;
-        match schema {
-            PHYSICS_RECORD_SCHEMA_V1 => {
-                let chunk_v1: Vec<PhysicsRecordV1> = deserialize_chunk(&chunk)?;
-                records.extend(chunk_v1.into_iter().map(PhysicsRecord::from));
-            }
-            PHYSICS_RECORD_SCHEMA_V2 => {
-                let chunk_v2: Vec<PhysicsRecordDiskV2> = deserialize_chunk(&chunk)?;
-                records.extend(chunk_v2.into_iter().map(PhysicsRecord::from));
-            }
-            PHYSICS_RECORD_SCHEMA_V3 => {
-                records.extend(deserialize_chunk::<PhysicsRecord>(&chunk)?);
-            }
-            other => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("unsupported physics_record_schema {other}"),
-                ));
-            }
-        }
+    while let Some(chunk) = read_chunk(&mut reader, file_len)? {
+        records.extend(decode_physics(&chunk, schema)?);
     }
     crate::record::ensure_capture_times(&mut records, header.sample_rate_hz);
     Ok((header.sample_rate_hz, header.binary_version, records))
@@ -177,18 +269,12 @@ pub fn read_graphics(
         load_sidecar(path)?
     };
     let f = File::open(path)?;
+    let file_len = f.metadata()?.len();
     let mut reader = BufReader::new(f);
     let header = read_file_header(&mut reader, GRAPHICS_MAGIC)?;
     let schema = resolve_graphics_schema(&header, &meta)?;
     let mut records = Vec::new();
-    let mut len_buf = [0u8; 4];
-    while reader.read_exact(&mut len_buf).is_ok() {
-        let chunk_len = u32::from_le_bytes(len_buf) as usize;
-        if chunk_len == 0 {
-            break;
-        }
-        let mut chunk = vec![0u8; chunk_len];
-        reader.read_exact(&mut chunk)?;
+    while let Some(chunk) = read_chunk(&mut reader, file_len)? {
         match schema {
             GRAPHICS_RECORD_SCHEMA_V1 => {
                 let chunk_v1: Vec<GraphicsRecordV1> = deserialize_chunk(&chunk)?;
@@ -198,10 +284,7 @@ pub fn read_graphics(
                 records.extend(deserialize_chunk::<GraphicsRecord>(&chunk)?);
             }
             other => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("unsupported graphics_record_schema {other}"),
-                ));
+                return Err(invalid(format!("unsupported graphics_record_schema {other}")));
             }
         }
     }
@@ -247,6 +330,114 @@ mod tests {
         assert!(hz >= 50);
         assert!(recs.len() > 1_000, "expected graphics samples, got {}", recs.len());
         assert!(recs[100].car_coordinates_x.abs() > 1.0 || recs[100].car_coordinates_z.abs() > 1.0);
+    }
+
+    fn synthetic(name: &str, seconds: f64) -> (crate::test_dir::TestDir, PathBuf) {
+        let dir = crate::test_dir::TestDir::new(name);
+        let path = dir.path().join("rec.rkyv");
+        let statics = crate::record::test_support::statics_record("Alsace", "Fabia", "A", "B", "");
+        crate::record::test_support::write_recording(&path, Some(&statics), seconds).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn synthetic_recording_round_trips_and_summary_agrees() {
+        let (_dir, path) = synthetic("roundtrip", 5.5);
+        let (hz, _, physics) = read_physics(&path).unwrap();
+        assert_eq!((hz, physics.len()), (333, 1831));
+        assert_eq!(physics[1830].packet_id, 1830);
+        let (_, _, graphics) = read_graphics(path.with_extension("graphics.rkyv")).unwrap();
+        assert!(graphics.len() > 250);
+        assert_eq!(graphics[7].track_status, "damp, \"greasy\"");
+        assert_eq!(load_statics(&path).unwrap().track, "Alsace");
+
+        let summary = summarize_physics(&path).unwrap();
+        assert_eq!(summary.samples, 1831);
+        let full = physics[1830].capture_time_sec - physics[0].capture_time_sec;
+        assert!((summary.duration_secs - full).abs() < 1e-9);
+    }
+
+    #[test]
+    fn older_schemas_summarize_through_packet_ids() {
+        // Same bytes as a v2 recording: v2 records, no capture time.
+        let dir = crate::test_dir::TestDir::new("v2");
+        let path = dir.path().join("old.rkyv");
+        let mut bytes = b"ACCR".to_vec();
+        bytes.extend(2u16.to_le_bytes());
+        bytes.extend(333u32.to_le_bytes());
+        bytes.extend([0; 6]);
+        for start in [0, 333] {
+            let records: Vec<PhysicsRecordDiskV2> = (start..start + 333)
+                .map(|i| {
+                    let mut r = PhysicsRecordDiskV2::blank();
+                    r.packet_id = i;
+                    r
+                })
+                .collect();
+            let chunk = rkyv::to_bytes::<_, 1024>(&records).unwrap();
+            bytes.extend((chunk.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&chunk);
+        }
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(read_physics(&path).unwrap().2.len(), 666);
+        let summary = summarize_physics(&path).unwrap();
+        assert_eq!(summary.samples, 666);
+        assert!((summary.duration_secs - 665.0 / 333.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_cut_off_recording_keeps_its_complete_chunks() {
+        let (_dir, path) = synthetic("cut_off", 5.0);
+        let good = std::fs::read(&path).unwrap();
+        let all = read_physics(&path).unwrap().2.len();
+        std::fs::write(&path, &good[..good.len() - 10]).unwrap();
+        let kept = read_physics(&path).unwrap().2.len();
+        assert!(kept > 0 && kept < all, "{kept} of {all}");
+        assert_eq!(summarize_physics(&path).unwrap().samples, kept as u64);
+    }
+
+    #[test]
+    fn damaged_files_are_errors_not_panics() {
+        let (_dir, path) = synthetic("damaged", 2.5);
+        let good = std::fs::read(&path).unwrap();
+        let mut seed = 12345u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 8) as usize
+        };
+        for round in 0..200 {
+            let mut bad = good.clone();
+            if round % 3 == 0 {
+                bad.truncate(next() % good.len());
+            }
+            for _ in 0..8 {
+                if !bad.is_empty() {
+                    let at = next() % bad.len().min(if round % 2 == 0 { 64 } else { usize::MAX });
+                    bad[at] = next() as u8;
+                }
+            }
+            std::fs::write(&path, &bad).unwrap();
+            let _ = read_physics(&path);
+            let _ = summarize_physics(&path);
+            let _ = read_graphics(&path);
+        }
+        // Length prefix far beyond the file.
+        let mut bad = good.clone();
+        bad[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(read_physics(&path).is_err());
+        assert_eq!(summarize_physics(&path).unwrap().samples, 0);
+        std::fs::write(&path, b"").unwrap();
+        assert!(summarize_physics(&path).is_err());
+    }
+
+    #[test]
+    fn a_sidecar_with_the_wrong_schema_is_an_error() {
+        let (_dir, path) = synthetic("wrong_schema", 1.5);
+        let json = path.with_extension("json");
+        let text = std::fs::read_to_string(&json).unwrap();
+        std::fs::write(&json, text.replace("\"physics_record_schema\": 3", "\"physics_record_schema\": 1")).unwrap();
+        assert!(read_physics(&path).is_err());
     }
 
     #[test]

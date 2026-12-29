@@ -21,11 +21,12 @@
 //! CLI-flag-driven, config-file-less tools), and `[telemetry_bridge]`
 //! (last-used rate/UDP/HTTP/unit settings — the panel writes a fresh
 //! `acr_telemetry_bridge.toml` from these on every Start rather than
-//! reading them back from that file). Any future launcher-only preference
+//! reading them back from that file), and `[shakedown_engineer]` (path to
+//! the analysis application). Any future launcher-only preference
 //! (window size, theme, …) belongs here as a new field/table on
 //! `LauncherConfig`, not a new file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +48,16 @@ pub(crate) struct LauncherConfig {
     pub(crate) telemetry_bridge: TelemetryBridgeUiConfig,
     #[serde(default)]
     pub(crate) analysis_export: AnalysisExportUiConfig,
+    #[serde(default)]
+    pub(crate) shakedown_engineer: ShakedownEngineerConfig,
+}
+
+/// Where the analysis application is installed (Recordings and Setups tabs).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct ShakedownEngineerConfig {
+    /// Path to `sde-app`. Empty: use the one next to the launcher, if any.
+    #[serde(default)]
+    pub(crate) app_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,10 +216,72 @@ pub(crate) fn save(cfg: &LauncherConfig) {
     let path = config_file_path();
     match toml::to_string_pretty(cfg) {
         Ok(text) => {
-            if let Err(e) = std::fs::write(&path, text) {
+            if let Err(e) = keep_unreadable(&path).and_then(|()| replace_file(&path, &text)) {
                 crate::process::log_err(format!("launcher_config: failed to write {}: {e}", path.display()));
             }
         }
         Err(e) => crate::process::log_err(format!("launcher_config: failed to serialize: {e}")),
+    }
+}
+
+/// Before the launcher's own settings are replaced: if the file there can't be
+/// read as such, keep a copy as `<name>.bak`. An error means there is no copy.
+fn keep_unreadable(path: &Path) -> std::io::Result<()> {
+    let readable = match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str::<LauncherConfig>(&text).is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if !readable {
+        std::fs::copy(path, path.with_extension("toml.bak"))?;
+    }
+    Ok(())
+}
+
+/// An existing TOML file for editing in place, or an empty document if there is
+/// none. A file that can't be read or parsed is an error: writing over it would
+/// lose the user's other settings.
+pub(crate) fn load_document(path: &Path) -> std::io::Result<toml_edit::DocumentMut> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.parse().map_err(|e: toml_edit::TomlError| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} has an error and was not changed: {}", path.display(), e.message()),
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(toml_edit::DocumentMut::new()),
+        Err(e) => Err(std::io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Write a file in one step, so an interrupted write can't leave half of it.
+pub(crate) fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acr_recorder::test_dir::TestDir;
+
+    #[test]
+    fn a_config_with_a_typo_is_refused_and_kept() {
+        let dir = TestDir::new("launcher_config_typo");
+        let path = dir.path().join("acr_recorder.toml");
+        assert!(load_document(&path).unwrap().is_empty(), "no file yet");
+
+        let broken = "[recorder]\nraw_output_dir = \"oops\n";
+        std::fs::write(&path, broken).unwrap();
+        let message = load_document(&path).unwrap_err().to_string();
+        assert!(message.contains("was not changed"), "{message}");
+        keep_unreadable(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(path.with_extension("toml.bak")).unwrap(), broken);
+
+        replace_file(&path, "a = 1\n").unwrap();
+        assert_eq!(load_document(&path).unwrap()["a"].as_integer(), Some(1));
+        assert!(!path.with_extension("toml.tmp").exists());
     }
 }

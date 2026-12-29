@@ -7,6 +7,7 @@
 //!   --graphics: Record GraphicsMap data (~60 Hz); default when record_graphics = true in config.
 //!   --no-graphics: Disable graphics recording (overrides config).
 //!   --motec: Write a MoTeC LD file on stop (physics only, no rkyv). Same as the `acr_motec` binary.
+//!   --status-json: Print state changes as JSON lines on stdout (docs/STATUS_JSON.md).
 //!   --out <dir>: With --motec, output directory for the LD file (default: raw_output_dir from config).
 
 use std::path::{Path, PathBuf};
@@ -15,7 +16,13 @@ use std::time::Duration;
 
 use acc_shared_memory_rs::ACCError;
 
-use acr_recorder::{acc_wait::open_or_wait, config, record::{GraphicsRecord, PhysicsRecord, StaticsRecord}, recorder::Recorder};
+use acr_recorder::{
+    acc_wait::{open_or_wait, Activity},
+    config,
+    record::{GraphicsRecord, PhysicsRecord, StaticsRecord},
+    recorder::Recorder,
+    status::{self, State},
+};
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
 
@@ -82,11 +89,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ctrlc_handler();
 
     let args: Vec<String> = std::env::args().collect();
+    status::init("acr_recorder", &args);
+    status::finish(run(&args))
+}
 
+/// `data` of a `recording` status line.
+fn recording_details(path: &Path, statics: Option<&StaticsRecord>) -> serde_json::Value {
+    serde_json::json!({
+        "file": path.to_string_lossy(),
+        "track": statics.map_or("", |s| s.track.trim()),
+        "car": statics.map_or("", |s| s.car_model.trim()),
+    })
+}
+
+fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|a| a == "--motec") {
         return acr_recorder::motec_live::run(
             acr_recorder::motec_live::Options {
-                out_dir: acr_recorder::motec_live::parse_out_dir(&args),
+                out_dir: acr_recorder::motec_live::parse_out_dir(args),
             },
             &RUNNING,
         );
@@ -129,12 +149,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = std::fs::create_dir_all(&notes_dir);
     // Notes are no longer handled by recorder; acr_export reads acr_notes when exporting
-    let start_time = chrono::Utc::now();
+    let mut start_time = chrono::Utc::now();
     eprintln!("Recording to: {}", output_path.display());
     if ring_mode {
         eprintln!("Ring mode enabled: {} slots, prefix '{}'", slot_count, ring_prefix);
     }
     eprintln!("Ctrl+C to stop, or run acr_stop.bat / create {} to stop from game.", stop_path.display());
+
+    status::emit(
+        State::Starting,
+        "",
+        serde_json::json!({
+            "file": output_path.to_string_lossy(),
+            "stop_file": stop_path.to_string_lossy(),
+        }),
+    );
 
     let Some(mut acc) = open_or_wait(&RUNNING, &stop_path)? else {
         return Ok(());
@@ -144,6 +173,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut statics = acc.read_shared_memory()?
         .map(|data| StaticsRecord::from_statics(&data.statics));
     
+    if ring_mode {
+        clear_slot_notes(&output_path);
+    }
     let mut recorder = Recorder::new(&output_path, statics.as_ref(), record_graphics)?;
     let mut current_output_path = output_path.clone();
     let mut current_slot: usize = 0;
@@ -175,8 +207,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut last_statics_debug = std::time::Instant::now();
     let graphics_interval = Duration::from_millis(16); // ~60 Hz
 
+    let mut activity = Activity::default();
+
     while RUNNING.load(Ordering::Relaxed) && !stop_requested(&stop_path) {
-        if let Some(data) = acc.read_shared_memory()? {
+        let frame = acc.read_shared_memory()?;
+        let live = frame.as_ref().is_some_and(acr_recorder::acc_wait::frame_is_live);
+        match activity.observe(live, std::time::Instant::now()) {
+            Some(true) => status::emit(
+                State::Recording,
+                "Recording",
+                recording_details(&current_output_path, statics.as_ref()),
+            ),
+            Some(false) => status::emit(State::Idle, "No driving data from the game", serde_json::Value::Null),
+            None => {}
+        }
+        if let Some(data) = frame {
             let statics_missing = statics.is_none();
             let track_missing = statics
                 .as_ref()
@@ -196,6 +241,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         eprintln!("Captured statics without track yet (car_model={})", data.statics.car_model);
                     } else {
                         eprintln!("Resolved track from statics: {}", track);
+                        if activity.is_recording() {
+                            status::emit(
+                                State::Recording,
+                                "Recording",
+                                recording_details(&current_output_path, statics.as_ref()),
+                            );
+                        }
                     }
                 }
             } else if track_missing && last_statics_debug.elapsed() >= Duration::from_secs(10) {
@@ -215,7 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // appending zeroed physics for however long it took the driver to
             // notice and hit stop. Skip the sample instead, same as a `None`
             // read, so only genuine driving ends up in the export.
-            if !acr_recorder::acc_wait::frame_is_live(&data) {
+            if !live {
                 consecutive_none = consecutive_none.saturating_add(1);
                 let sleep = if consecutive_none >= IDLE_THRESHOLD {
                     idle_sleep
@@ -243,6 +295,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     previous_slot = current_slot;
                     current_slot = (current_slot + 1) % slot_count;
                     let next_path = ring_slot_path(&cfg, ring_prefix, current_slot)?;
+                    save_times(&current_output_path, start_time);
+                    start_time = chrono::Utc::now();
+                    clear_slot_notes(&next_path);
                     recorder = Recorder::new(&next_path, statics.as_ref(), record_graphics)?;
                     current_output_path = next_path;
                     write_ring_state(
@@ -259,6 +314,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         previous_slot,
                         current_slot,
                         distance
+                    );
+                    status::emit(
+                        State::Recording,
+                        "Recording",
+                        recording_details(&current_output_path, statics.as_ref()),
                     );
                 }
             }
@@ -292,15 +352,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    status::emit(State::Stopping, "Writing the recording", serde_json::Value::Null);
     recorder.flush()?;
-    let end_time = chrono::Utc::now();
-    if let Err(e) = acr_recorder::notes::save_recording_times(
-        &output_path,
-        &start_time.to_rfc3339(),
-        &end_time.to_rfc3339(),
-    ) {
-        eprintln!("Note: could not save recording times: {}", e);
-    }
+    save_times(&current_output_path, start_time);
     eprintln!(
         "Done. Recorded {} samples in {:.1}s",
         recorder.sample_count(),
@@ -308,6 +362,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     Ok(())
+}
+
+/// Save start and end (now) of the recording that is being closed.
+fn save_times(path: &Path, start: chrono::DateTime<chrono::Utc>) {
+    let end = chrono::Utc::now();
+    if let Err(e) = acr_recorder::notes::save_recording_times(path, &start.to_rfc3339(), &end.to_rfc3339()) {
+        eprintln!("Note: could not save recording times: {}", e);
+    }
+}
+
+fn clear_slot_notes(path: &Path) {
+    if let Err(e) = acr_recorder::notes::clear_slot_notes(path) {
+        eprintln!("Note: could not remove the old notes of this slot: {}", e);
+    }
 }
 
 fn output_path(cfg: &config::Config) -> Result<PathBuf, ACCError> {

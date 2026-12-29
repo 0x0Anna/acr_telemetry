@@ -4,7 +4,7 @@ Workflow: tag annotations in Grafana with `rid_<recording_id>` → call `acr_ana
 
 ## Steps
 
-1. Start **acr_analysis_export --serve** once (in the background).
+1. Start **acr_analysis_export --serve** once (in the background), or use Start in the launcher's Analysis Export tab.
 2. **In Grafana** (single-recording dashboard): create annotations (Ctrl+drag) and set tag `rid_55` (for recording 55).
 3. **Dashboard link** (button): `http://localhost:9876/export?recording_id=${recording_id}`
 4. Click the link → tool reads `grafana.db`, backs up to `analysis.db.bak`, writes **analysis.db**.

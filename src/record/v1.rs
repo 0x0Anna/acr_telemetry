@@ -12,6 +12,7 @@ use super::{
 
 /// Physics snapshot schema v1 (no `tyre_temp_extra`).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 pub struct PhysicsRecordV1 {
     pub packet_id: i32,
@@ -103,6 +104,7 @@ pub struct PhysicsRecordV1 {
 
 /// Graphics snapshot schema v1 (no trailing ACC graphic slots).
 #[derive(Archive, Clone, Serialize, Deserialize, Debug)]
+#[archive(check_bytes)]
 #[archive_attr(derive(Debug))]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct GraphicsRecordV1 {

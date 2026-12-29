@@ -7,7 +7,7 @@ MoTeC LD files can be produced in two ways:
 
 The `.ld` file is what you typically open in **MoTeC i2**.
 
-The LD export is a **minimal, working implementation** (validated with MoTeC i2). Channel names are selected via **`[export.motec]`** in `acr_recorder.toml` and TOML files in **`motec_profiles/`** (shipped: `rbr`, `rally`). Batch behaviour: **[EXPORT.md](EXPORT.md)**.
+The LD export is a **minimal, working implementation** (validated with MoTeC i2). Channel names are selected via **`[export.motec]`** in `acr_recorder.toml` and TOML files in **`motec_profiles/`** (shipped: `rbr`, `rally`, `all_data`). Batch behaviour: **[EXPORT.md](EXPORT.md)**.
 
 ---
 
@@ -21,7 +21,7 @@ acr_motec
 acr_motec --out C:\Telemetry
 ```
 
-Writes `acr_motec_<timestamp>.ld` to **raw_output_dir** (or `--out`). Physics only; no `.rkyv` file. Stop with Ctrl+C or the stop file (same as **acr_recorder**).
+Writes `acr_motec_<timestamp>.ld` to **raw_output_dir** (or `--out`). Physics only; no `.rkyv` file. Can be started before the game. Stop with Ctrl+C or the stop file (same as **acr_recorder**).
 
 ---
 
@@ -61,7 +61,7 @@ acr_export "C:\path\telemetry_raw" --csv
 
 ## 4. Output files
 
-Next to each `.rkyv` file you get:
+Next to each `.rkyv` file, or in `[export] output_dir` if set, you get:
 
 | File | Contents |
 |------|----------|

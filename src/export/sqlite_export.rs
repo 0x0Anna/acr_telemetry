@@ -220,8 +220,22 @@ pub fn recording_exists(db_path: impl AsRef<Path>, source_file: &str) -> rusqlit
     Ok(count > 0)
 }
 
+/// File names of all recordings in the database. Opens it read-only, so
+/// looking can't create or change it; empty if there is no database yet.
+pub fn exported_source_files(
+    db_path: impl AsRef<Path>,
+) -> rusqlite::Result<std::collections::HashSet<String>> {
+    if !db_path.as_ref().exists() {
+        return Ok(Default::default());
+    }
+    let conn = Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut stmt = conn.prepare("SELECT DISTINCT source_file FROM recordings")?;
+    let names = stmt.query_map([], |r| r.get(0))?;
+    names.collect()
+}
+
 /// Optional content for recording_notes columns (from .notes and .notes_<field> sidecars).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct RecordingNotesContent {
     pub notes: Option<String>,
     pub laptime: Option<String>,

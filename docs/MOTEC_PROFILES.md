@@ -75,6 +75,7 @@ source = "speed_kmh"     # Sim field id (see table below)
 # scale = 1.0            # Optional multiplier (default 1)
 # offset = 0.0           # Optional offset (default 0)
 # graphics = false       # If true, channel only when *.graphics.rkyv exists
+# skip_if_zero = false   # If true, leave the channel out when every sample is 0
 ```
 
 - **`[[channels]]`** — repeat for each channel. Order is the order written to the LD file.
@@ -82,6 +83,7 @@ source = "speed_kmh"     # Sim field id (see table below)
 - **`source`** — internal ACR field; see §4. Unknown sources fail at load time with a clear error.
 - **`scale` / `offset`** — applied per sample: `value = raw * scale + offset`. Example: `gas` is 0–1 in sim data; Rally uses `scale = 100.0` for `Throttle Pos` in percent.
 - **`graphics = true`** — channel is **skipped** unless a matching `*.graphics.rkyv` sidecar was recorded (`record_graphics = true` in `[recorder]`). Required for `graphics_pos_*` sources.
+- **`skip_if_zero = true`** — channel is left out of a file when every sample in that recording is exactly 0. `all_data` sets it on fields the game does not fill today, so they appear by themselves if an update starts filling them.
 
 Minimal custom profile:
 
@@ -132,8 +134,9 @@ These strings are the only valid `source` values (from `motec_profile.rs`).
 | `source` | Description |
 |----------|-------------|
 | `g_force_x` | Lateral G |
-| `g_force_y` | Longitudinal G |
-| `g_force_total` | √(x² + y²) |
+| `g_force_y` | Vertical G |
+| `g_force_z` | Longitudinal G (negative = braking) |
+| `g_force_total` | √(x² + z²) |
 
 ### Suspension
 
@@ -160,6 +163,10 @@ These strings are the only valid `source` values (from `motec_profile.rs`).
 | `wheel_speed_kmh_fl` … `wheel_speed_kmh_rr` | Per-wheel speed from angular speed |
 | `wheel_speed_kmh_front`, `wheel_speed_kmh_rear` | Average front / rear |
 | `wheel_slip_max` | Max slip over four wheels |
+
+### All other physics fields
+
+Every other field in [FIELDS.md](FIELDS.md) has a source of the same name, in the game's own units: temperatures in **K**, `slip_angle_*` in **rad**. Per-wheel fields end in `_fl`, `_fr`, `_rl`, `_rr`. Contact patch vectors put the axis first, e.g. `tyre_contact_normal_x_fl`. See `all_data.toml` for the full list.
 
 ### Graphics sidecar only (`graphics = true`)
 
@@ -205,7 +212,7 @@ Longer sim-style list (`LF.suspensionTravel`, `car.pos.*`, duplicate speed/throt
 Raw dump profile with one channel per currently supported MoTeC `source` id. Useful to quickly inspect everything the MoTeC exporter can output today.  
 Important: this is **not** 1:1 with all entries in `FIELDS.md`; it covers all sources currently implemented in `src/export/motec_profile.rs`.
 
-Compare with the files in **`config/motec_profiles/`** in the repository (same content shipped under `install/config/motec_profiles/`).
+Compare with the files in **`config/motec_profiles/`** in the repository (same content shipped under `install/config/motec_profiles/`). The installer keeps existing profile files on upgrade. Installs made before 2026-12-29 have `rally.toml` with vertical G as `G Force Long`, and °C labels on air and road temperature; delete those files before upgrading, or correct them by hand.
 
 ---
 

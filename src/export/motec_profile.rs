@@ -73,6 +73,7 @@ pub enum ChannelSource {
     Gear,
     GForceX,
     GForceY,
+    GForceZ,
     GForceTotal,
     EngineRotation,
     GearOk,
@@ -296,6 +297,7 @@ impl ChannelSource {
             "gear" => Gear,
             "g_force_x" => GForceX,
             "g_force_y" => GForceY,
+            "g_force_z" => GForceZ,
             "g_force_total" => GForceTotal,
             "engine_rotation" => EngineRotation,
             "gear_ok" => GearOk,
@@ -638,9 +640,11 @@ fn extract_channel(
         ChannelSource::Gear => records.iter().map(|r| r.gear as f32).collect(),
         ChannelSource::GForceX => records.iter().map(|r| r.g_force.x).collect(),
         ChannelSource::GForceY => records.iter().map(|r| r.g_force.y).collect(),
+        ChannelSource::GForceZ => records.iter().map(|r| r.g_force.z).collect(),
+        // Horizontal plane: the game is Y-up, so y is vertical.
         ChannelSource::GForceTotal => records
             .iter()
-            .map(|r| (r.g_force.x * r.g_force.x + r.g_force.y * r.g_force.y).sqrt())
+            .map(|r| (r.g_force.x * r.g_force.x + r.g_force.z * r.g_force.z).sqrt())
             .collect(),
         ChannelSource::EngineRotation => records
             .iter()
@@ -1220,6 +1224,51 @@ mod tests {
         for id in ["rally", "rbr", "all_data"] {
             let p = load_profile(id, None).expect(id);
             assert!(!p.channels.is_empty(), "{id}");
+        }
+    }
+
+    #[test]
+    fn longitudinal_and_total_g_use_the_z_axis() {
+        let mut record = minimal_physics_record();
+        record.g_force.x = 0.6;
+        record.g_force.y = 5.0;
+        record.g_force.z = -0.8;
+        let value = |profile: &str, channel: &str| {
+            let p = load_profile(profile, None).unwrap();
+            let out = build_ld_channels(&p, &[record.clone()], 300, None).unwrap();
+            let c = out.iter().find(|c| c.0 == channel);
+            c.unwrap_or_else(|| panic!("{profile} has no {channel}")).2[0]
+        };
+        assert!((value("rally", "G Force Long") + 0.8).abs() < 1e-6);
+        assert!((value("all_data", "g_force_z") + 0.8).abs() < 1e-6);
+        assert!((value("all_data", "g_force_total") - 1.0).abs() < 1e-6);
+    }
+
+    /// The installer ships its own copies, which once kept old units after a fix.
+    #[test]
+    fn installer_profiles_match_the_built_in_ones() {
+        let body = |s: &str| -> Vec<String> {
+            let lines = s.lines().map(str::trim_end).filter(|l| !l.starts_with('#'));
+            lines.map(String::from).collect()
+        };
+        for (id, built_in, shipped) in [
+            (
+                "rbr",
+                include_str!("../../config/motec_profiles/rbr.toml"),
+                include_str!("../../install/config/motec_profiles/rbr.toml"),
+            ),
+            (
+                "rally",
+                include_str!("../../config/motec_profiles/rally.toml"),
+                include_str!("../../install/config/motec_profiles/rally.toml"),
+            ),
+            (
+                "all_data",
+                include_str!("../../config/motec_profiles/all_data.toml"),
+                include_str!("../../install/config/motec_profiles/all_data.toml"),
+            ),
+        ] {
+            assert_eq!(body(built_in), body(shipped), "{id}");
         }
     }
 

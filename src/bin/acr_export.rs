@@ -5,6 +5,8 @@
 //!   acr_export <directory>  [--csv | --sqlite [db_path]]  # batch
 //!   acr_export --rawDir [--csv | --sqlite [db_path]]      # batch from config raw_output_dir
 //!
+//! `--no-prompt` answers every question about notes, label and tags with its default.
+//!
 //! If --csv/--sqlite omitted, uses config default_method.
 //! Batch mode skips files that already have output (CSV exists or recording in DB).
 
@@ -17,34 +19,41 @@ use std::process::Command;
 
 use acr_recorder::config;
 use acr_recorder::export::subtiming::{compute_subtiming_markers, write_subtiming_shapefile, ShpSample, SubtimingParams};
+use acr_recorder::export::distance::distance_on_physics_time;
+use acr_recorder::export::meta::ExportMeta;
 use acr_recorder::export::sqlite_export::RecordingNotesContent;
-use acr_recorder::notes::{Annotation, RecordingNotesJson};
+use acr_recorder::notes::Annotation;
 use shapefile::dbase::{FieldValue, Record, TableWriterBuilder};
 use shapefile::{Point, Writer};
 
 
 /// Recording start (RFC 3339, UTC) from <stem>.notes.json, for the MoTeC header Log Date/Time.
 fn read_recording_start(rkyv_path: &Path) -> Option<String> {
-    let stem = rkyv_path.file_stem()?.to_str()?;
-    let parent = rkyv_path.parent().unwrap_or(Path::new("."));
-    let json_str = std::fs::read_to_string(parent.join(format!("{}.notes.json", stem))).ok()?;
-    let j: RecordingNotesJson = serde_json::from_str(&json_str).ok()?;
+    let j = acr_recorder::notes::read_notes_json(rkyv_path).ok()??;
     let start = j.recording_start_utc.trim();
     (!start.is_empty()).then(|| start.to_string())
 }
 
-/// Read <stem>.notes.json. Returns (content, annotations, start_utc, end_utc).
-/// If notes/annotations are empty, caller may load from acr_notes using start/end.
-fn read_notes_json(
-    rkyv_path: &Path,
-) -> Option<(RecordingNotesContent, Vec<acr_recorder::notes::Annotation>, String, String)> {
-    let stem = rkyv_path.file_stem()?.to_str()?;
-    let parent = rkyv_path.parent().unwrap_or(Path::new("."));
-    let path = parent.join(format!("{}.notes.json", stem));
-    let json_str = std::fs::read_to_string(&path).ok()?;
-    let j: RecordingNotesJson = serde_json::from_str(&json_str).ok()?;
-    let start_utc = j.recording_start_utc.clone();
-    let end_utc = j.recording_end_utc.clone();
+/// What <stem>.notes.json holds.
+struct SidecarNotes {
+    content: RecordingNotesContent,
+    /// Without the `sync_*` ones: those are computed from physics on every export.
+    annotations: Vec<Annotation>,
+    label: Option<String>,
+    start_utc: String,
+    end_utc: String,
+}
+
+/// Read <stem>.notes.json. If it has no notes or annotations, the caller may
+/// load them from acr_notes using the start and end time.
+fn read_notes_json(rkyv_path: &Path) -> Option<SidecarNotes> {
+    let j = match acr_recorder::notes::read_notes_json(rkyv_path) {
+        Ok(j) => j?,
+        Err(e) => {
+            eprintln!("Ignoring unreadable .notes.json: {e}");
+            return None;
+        }
+    };
     let trim = |s: &str| {
         let t = s.trim();
         if t.is_empty() {
@@ -65,7 +74,15 @@ fn read_notes_json(
         session_goal: j.fields.get("session_goal").and_then(|s| trim(s)),
         incident: j.fields.get("incident").and_then(|s| trim(s)),
     };
-    Some((content, j.annotations, start_utc, end_utc))
+    let mut annotations = j.annotations;
+    annotations.retain(|a| !a.tag.starts_with("sync_"));
+    Some(SidecarNotes {
+        content,
+        annotations,
+        label: j.label.as_deref().and_then(trim),
+        start_utc: j.recording_start_utc,
+        end_utc: j.recording_end_utc,
+    })
 }
 
 /// Result of the notes/label/tags interactive flow.
@@ -87,21 +104,24 @@ fn suggest_label(annotations: &[Annotation]) -> String {
         .join(" | ")
 }
 
-/// Full interactive flow: notes (include/edit/delete), label (from first 5 notes), recording name, tags.
+/// The label to propose: the saved one, else one made from the voice notes.
+fn default_label(saved: Option<&str>, annotations: &[Annotation]) -> Option<String> {
+    let label = saved.map_or_else(|| suggest_label(annotations), str::to_string);
+    (!label.is_empty()).then_some(label)
+}
+
+/// `no_prompt` gives what pressing Enter at every prompt gives. Otherwise the
+/// full interactive flow: notes (include/edit/delete), label (from first 5 notes), recording name, tags.
 fn prompt_notes_and_label_and_tags(
     sync_ann: &[Annotation],
     user_ann: &[Annotation],
     notes_text: &str,
+    saved_label: Option<&str>,
     source_file: &str,
     batch_mode: bool,
+    no_prompt: bool,
 ) -> Result<NotesFlowResult, Box<dyn std::error::Error>> {
     let voicenotes: Vec<_> = user_ann.iter().filter(|a| a.tag == "voicenote").collect();
-    let suggested_label = if voicenotes.is_empty() {
-        String::new()
-    } else {
-        suggest_label(user_ann)
-    };
-
     let mut all: Vec<Annotation> = sync_ann.to_vec();
     all.extend(user_ann.iter().cloned());
     all.sort_by(|a, b| {
@@ -113,15 +133,9 @@ fn prompt_notes_and_label_and_tags(
     let mut resolved_notes = notes_text.to_string();
     let mut resolved_annotations = all.clone();
 
-    let (label, tags) = if batch_mode && (voicenotes.is_empty() && notes_text.trim().is_empty()) {
-        (
-            if suggested_label.is_empty() {
-                None
-            } else {
-                Some(suggested_label)
-            },
-            Vec::new(),
-        )
+    let nothing_to_ask = batch_mode && voicenotes.is_empty() && notes_text.trim().is_empty();
+    let (label, tags) = if no_prompt || nothing_to_ask {
+        (default_label(saved_label, user_ann), Vec::new())
     } else {
         if !voicenotes.is_empty() || !notes_text.trim().is_empty() {
             eprintln!("\n--- Notes for {} ---", source_file);
@@ -153,19 +167,15 @@ fn prompt_notes_and_label_and_tags(
         }
 
         // Recompute label suggestion from final annotations (after include/edit)
-        let suggested_label = suggest_label(&resolved_annotations);
+        let suggested_label = default_label(saved_label, &resolved_annotations);
 
-        eprint!("Recording label [{}]: ", suggested_label);
+        eprint!("Recording label [{}]: ", suggested_label.as_deref().unwrap_or(""));
         std::io::stdout().flush()?;
         let mut buf = String::new();
         std::io::stdin().read_line(&mut buf)?;
         let label_input = buf.trim();
         let label = if label_input.is_empty() {
-            if suggested_label.is_empty() {
-                None
-            } else {
-                Some(suggested_label)
-            }
+            suggested_label
         } else {
             Some(label_input.to_string())
         };
@@ -253,7 +263,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut cfg = config::load_config();
 
-    let (use_raw_dir, path_arg, do_sqlite, do_csv, do_shp, sqlite_db, downsample, subtiming, output_dir) =
+    let (use_raw_dir, path_arg, do_sqlite, do_csv, do_shp, sqlite_db, downsample, subtiming, output_dir, no_prompt) =
         parse_args(&args, &cfg)?;
     if let Some(dir) = output_dir {
         cfg.export.output_dir = dir;
@@ -283,6 +293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             true,
             downsample,
             subtiming.as_ref(),
+            no_prompt,
             &cfg,
         )?;
     } else if input.extension().map_or(false, |e| e == "rkyv") {
@@ -296,6 +307,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             false,
             downsample,
             subtiming.as_ref(),
+            no_prompt,
             &cfg,
         )?;
     } else {
@@ -319,6 +331,7 @@ fn parse_args(
         usize,
         Option<SubtimingParams>,
         Option<String>,
+        bool,
     ),
     Box<dyn std::error::Error>,
 > {
@@ -331,6 +344,7 @@ fn parse_args(
     let mut downsample: usize = 10;
     let mut output_dir: Option<String> = None;
     let mut subtiming: Option<SubtimingParams> = None;
+    let mut no_prompt = false;
     let mut i = 1;
 
     while i < args.len() {
@@ -347,6 +361,8 @@ fn parse_args(
                     .to_string_lossy()
                     .into_owned();
             }
+        } else if a == "--no-prompt" {
+            no_prompt = true;
         } else if a == "--csv" {
             do_csv = true;
         } else if a == "--shp" || a == "--shape" || a == "--shapefile" {
@@ -453,17 +469,19 @@ fn parse_args(
         downsample,
         subtiming,
         output_dir,
+        no_prompt,
     ))
 }
 
 fn print_usage() {
-    eprintln!("Usage: acr_export [--rawDir] [<input.rkyv|directory>] [--csv | --sqlite [db_path] | --shp] [--output-dir DIR] [--downsample N]");
+    eprintln!("Usage: acr_export [--rawDir] [<input.rkyv|directory>] [--csv | --sqlite [db_path] | --shp] [--output-dir DIR] [--downsample N] [--no-prompt]");
     eprintln!("       --output-dir DIR: write CSV/LD/SHP outputs to DIR instead of next to the source .rkyv (overrides [export] output_dir in config)");
     eprintln!("       --rawDir: use configured raw_output_dir, batch export (skips already exported)");
     eprintln!("       Batch: pass directory (or --rawDir) to export all .rkyv");
     eprintln!("       Single: pass .rkyv file");
     eprintln!("       --csv: export to CSV/LD (default if not configured)");
     eprintln!("       --sqlite [path]: export to SQLite (default path from config)");
+    eprintln!("       --no-prompt: never ask about notes, label or tags (SQLite export); includes all notes and keeps the saved or suggested label");
     eprintln!("       --shp: export point Shapefile from <input>.graphics.rkyv");
     eprintln!("       --downsample N: keep every N-th graphics sample for --shp (default: 10)");
     eprintln!("       --subtiming: with --shp, also write <stem>.subtiming.shp (midpoints; merge order = lap + dist_m)");
@@ -498,6 +516,7 @@ fn batch_export(
     batch_mode: bool,
     downsample: usize,
     subtiming: Option<&SubtimingParams>,
+    no_prompt: bool,
     cfg: &config::Config,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut rkyv_files: Vec<PathBuf> = std::fs::read_dir(dir)?
@@ -554,6 +573,7 @@ fn batch_export(
             batch_mode,
             downsample,
             subtiming,
+            no_prompt,
             cfg,
         ) {
             Ok(()) => exported += 1,
@@ -582,6 +602,7 @@ fn export_single(
     batch_mode: bool,
     downsample: usize,
     subtiming: Option<&SubtimingParams>,
+    no_prompt: bool,
     cfg: &config::Config,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let statics = acr_recorder::export::rkyv_format::load_statics(input);
@@ -608,9 +629,9 @@ fn export_single(
 
         let sync_ann = acr_recorder::export::sync_annotations::sync_annotations_from_physics(&records, sample_rate);
 
-        let (notes_content, user_annotations, notes_text, start_utc, end_utc) =
+        let (notes_content, user_annotations, notes_text, saved_label, start_utc, end_utc) =
             match read_notes_json(input) {
-                Some((c, a, s, e)) => {
+                Some(SidecarNotes { content: c, annotations: a, label, start_utc: s, end_utc: e }) => {
                     eprintln!("Recording: {} – {}", s, e);
                     // Only skip acr_notes load when we have actual user content (notes, fields, or non-sync annotations).
                     // Sync annotations (air_temp, speed_kmh) are regenerated from physics; ignore them here.
@@ -623,7 +644,7 @@ fn export_single(
                         || c.setup_notes.is_some()
                         || c.session_goal.is_some()
                         || c.incident.is_some();
-                    let has_user_annotations = a.iter().any(|ann| !ann.tag.starts_with("sync_"));
+                    let has_user_annotations = !a.is_empty();
                     let has_any = has_user_notes || has_user_annotations;
                     let notes_txt = c.notes.clone().unwrap_or_default();
                     if has_any {
@@ -631,6 +652,7 @@ fn export_single(
                             Some(c),
                             a,
                             notes_txt,
+                            label,
                             s,
                             e,
                         )
@@ -656,34 +678,33 @@ fn export_single(
                                 }),
                                 ann,
                                 notes_body,
+                                label,
                                 s,
                                 e,
                             ),
-                            Err(_) => (None, Vec::new(), String::new(), s, e),
+                            Err(_) => (None, Vec::new(), String::new(), label, s, e),
                         }
                     }
                 }
                 None => {
                     eprintln!("No .notes.json found; no recording times available for notes lookup.");
-                    (None, Vec::new(), String::new(), String::new(), String::new())
+                    (None, Vec::new(), String::new(), None, String::new(), String::new())
                 }
             };
 
-        let flow = if !user_annotations.is_empty() || !notes_text.trim().is_empty() || !batch_mode {
-            prompt_notes_and_label_and_tags(
-                &sync_ann,
-                &user_annotations,
-                &notes_text,
-                source_file,
-                batch_mode,
-            )?
-        } else {
-            NotesFlowResult {
-                notes_content: notes_content.unwrap_or_default(),
-                annotations: sync_ann.clone(),
-                label: None,
-                tags: Vec::new(),
-            }
+        let mut flow = prompt_notes_and_label_and_tags(
+            &sync_ann,
+            &user_annotations,
+            &notes_text,
+            saved_label.as_deref(),
+            source_file,
+            batch_mode,
+            no_prompt,
+        )?;
+        // The prompts only cover the notes text; the other fields go with it.
+        flow.notes_content = RecordingNotesContent {
+            notes: flow.notes_content.notes,
+            ..notes_content.unwrap_or_default()
         };
 
         let rid = acr_recorder::export::sqlite_export::export_to_sqlite(
@@ -711,15 +732,18 @@ fn export_single(
 
         // Write final .notes.json (only when we have recording times)
         if !start_utc.is_empty() && !end_utc.is_empty() {
-            let notes_for_json = flow.notes_content.notes.as_deref().unwrap_or("").to_string();
-            let payload = acr_recorder::notes::RecordingNotesJson {
-                recording_start_utc: start_utc,
-                recording_end_utc: end_utc,
-                notes: notes_for_json,
-                fields: std::collections::HashMap::new(),
-                annotations: flow.annotations,
-            };
-            let _ = acr_recorder::notes::write_notes_json(input, &payload);
+            let notes = flow.notes_content.notes.unwrap_or_default();
+            let annotations = serde_json::to_value(&flow.annotations)?;
+            let saved = acr_recorder::notes::update_notes_json(input, |map| {
+                map.insert("notes".into(), notes.into());
+                map.insert("annotations".into(), annotations);
+                if let Some(label) = flow.label {
+                    map.insert("label".into(), label.into());
+                }
+            });
+            if let Err(e) = saved {
+                eprintln!("Could not update .notes.json: {e}");
+            }
         }
 
         eprintln!("Appended to {} (recording_id={})", sqlite_db, rid);
@@ -743,46 +767,55 @@ fn export_single(
     let out_dir = export_out_dir(cfg, input)?;
 
     if do_csv {
+        let meta = ExportMeta::new(statics.as_ref(), read_recording_start(input).as_deref());
+        let graphics_path = input.with_extension("graphics.rkyv");
+        let graphics = if graphics_path.exists() {
+            match acr_recorder::export::rkyv_reader::read_graphics_rkyv(&graphics_path) {
+                Ok((hz, records)) => Some((records, hz)),
+                Err(e) => {
+                    eprintln!("Skipping unreadable {}: {e}", graphics_path.display());
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let distance = graphics.as_ref().and_then(|(graphics_records, _)| {
+            distance_on_physics_time(&records, graphics_records)
+                .inspect_err(|reason| eprintln!("No distance_traveled column: {reason}"))
+                .ok()
+        });
+
         let csv_path = out_dir.join(format!("{}.csv", stem));
         let f = File::create(&csv_path)?;
         let mut w = BufWriter::new(f);
-        let recording_start = read_recording_start(input);
-        acr_recorder::export::motec_csv::write_csv(&mut w, &records, sample_rate, recording_start.as_deref())?;
+        acr_recorder::export::motec_csv::write_csv(&mut w, &records, sample_rate, &meta, distance.as_deref())?;
         w.flush()?;
         eprintln!("Wrote {}", csv_path.display());
 
-        let mut ld_graphics: Option<(Vec<acr_recorder::record::GraphicsRecord>, u32)> = None;
-        let graphics_path = input.with_extension("graphics.rkyv");
-        if graphics_path.exists() {
-            let (graphics_sample_rate, graphics_records) =
-                acr_recorder::export::rkyv_reader::read_graphics_rkyv(&graphics_path)?;
+        if let Some((graphics_records, graphics_sample_rate)) = &graphics {
             let graphics_csv_path = out_dir.join(format!("{}.graphics.csv", stem));
             let f = File::create(&graphics_csv_path)?;
             let mut w = BufWriter::new(f);
             acr_recorder::export::motec_csv::write_graphics_csv(
                 &mut w,
-                &graphics_records,
-                graphics_sample_rate,
-                recording_start.as_deref(),
+                graphics_records,
+                *graphics_sample_rate,
+                meta.recording_start_utc.as_deref(),
             )?;
             w.flush()?;
             eprintln!("Wrote {}", graphics_csv_path.display());
-            ld_graphics = Some((graphics_records, graphics_sample_rate));
         }
         // LD always with CSV for single-file
         let ld_path = out_dir.join(format!("{}.ld", stem));
         let motec_profile = &cfg.export.motec.profile;
-        if let Some((graphics_records, graphics_sample_rate)) = ld_graphics.as_ref() {
-            acr_recorder::export::motec_ld::write_ld_with_graphics(
-                &ld_path,
-                &records,
-                sample_rate,
-                Some((graphics_records.as_slice(), *graphics_sample_rate)),
-                recording_start.as_deref(),
-            )?;
-        } else {
-            acr_recorder::export::motec_ld::write_ld(&ld_path, &records, sample_rate, recording_start.as_deref())?;
-        }
+        acr_recorder::export::motec_ld::write_ld_with_graphics(
+            &ld_path,
+            &records,
+            sample_rate,
+            graphics.as_ref().map(|(g, hz)| (g.as_slice(), *hz)),
+            &meta,
+        )?;
         eprintln!(
             "Wrote {} (MoTeC profile={})",
             ld_path.display(),

@@ -15,7 +15,6 @@
 //! to a background thread.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
@@ -34,6 +33,7 @@ pub fn log_err(msg: impl std::fmt::Display) {
 /// console window that would otherwise flash up for a console
 /// subprocess spawned from a GUI app. See
 /// `CreateProcessW`/`STARTUPINFO` docs.
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// A line of output from a spawned child process, tagged by which stream
@@ -63,13 +63,65 @@ pub fn exe_dir() -> Option<PathBuf> {
 
 /// Resolve `binary_name` (e.g. `"acr_recorder.exe"`) against [`exe_dir`].
 /// Falls back to the bare name (resolved via `PATH`) if the launcher's
-/// own directory can't be determined.
+/// own directory can't be determined. Callers always pass the Windows name;
+/// see [`platform_binary_name`] for how other platforms map it.
 pub fn resolve_binary(binary_name: &str) -> PathBuf {
+    let binary_name = platform_binary_name(binary_name);
     exe_dir()
         .map(|dir| dir.join(binary_name))
         .filter(|p| p.exists())
         .unwrap_or_else(|| PathBuf::from(binary_name))
 }
+
+/// Executables carry no `.exe` suffix outside Windows, so
+/// `"acr_export.exe"` becomes `"acr_export"` there. Unchanged on Windows.
+pub fn platform_binary_name(binary_name: &str) -> &str {
+    if cfg!(windows) {
+        binary_name
+    } else {
+        binary_name.strip_suffix(".exe").unwrap_or(binary_name)
+    }
+}
+
+/// Hand `target` (a folder, a file, an `http://` URL or a `steam://` URI) to
+/// the desktop's default handler: `explorer` on Windows.
+#[cfg(windows)]
+pub fn open_external(target: &str) {
+    let _ = Command::new("explorer").arg(target).spawn();
+}
+
+/// `xdg-open` is the equivalent of `explorer <target>` on Linux desktops.
+#[cfg(not(windows))]
+pub fn open_external(target: &str) {
+    if let Err(e) = spawn_detached(Path::new("xdg-open"), &[target]) {
+        log_err(format!("could not run xdg-open {target}: {e}"));
+    }
+}
+
+/// Start a program the launcher doesn't monitor (a GUI application, a
+/// file opener). It outlives the launcher; its output is discarded.
+pub fn spawn_detached(program: &Path, args: &[&str]) -> std::io::Result<()> {
+    let child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    reap_in_background(child);
+    Ok(())
+}
+
+/// A finished child stays a zombie on Unix until it is waited for.
+#[cfg(unix)]
+fn reap_in_background(mut child: Child) {
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+}
+
+/// Windows needs no reaping: dropping the handle is enough.
+#[cfg(not(unix))]
+fn reap_in_background(_child: Child) {}
 
 /// Spawn `binary_path` with `args`, piping stdout/stderr and suppressing
 /// the console window it would otherwise create. Callers own the
@@ -80,13 +132,18 @@ pub fn spawn_hidden(
     binary_path: &Path,
     args: &[&str],
 ) -> std::io::Result<Child> {
-    Command::new(binary_path)
+    let mut command = Command::new(binary_path);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command.spawn()
 }
 
 /// Take `child`'s stdout and stderr (if present) and forward each line —
@@ -147,6 +204,7 @@ pub fn stream_output(mut child: Child, sender: Sender<ChildOutput>) {
 /// whole lifetime (see `main.rs`'s `spawn_status_poll`), and shelling out
 /// to a fresh process every second is unnecessary process-creation
 /// overhead for what's a simple name lookup.
+#[cfg(windows)]
 pub fn is_process_running(image_name: &str) -> bool {
     use std::ffi::CStr;
     use winapi::um::handleapi::{CloseHandle, INVALID_HANDLE_VALUE};
@@ -187,6 +245,44 @@ pub fn is_process_running(image_name: &str) -> bool {
         CloseHandle(snapshot);
         found
     }
+}
+
+/// Linux equivalent of the snapshot walk above: scan `/proc`. The game runs
+/// under Proton there, where Wine sets the process name to the Windows image
+/// name and passes a Windows-style path as the first argument.
+#[cfg(not(windows))]
+pub fn is_process_running(image_name: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let is_pid = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        if !is_pid {
+            return false;
+        }
+        let dir = entry.path();
+        let comm = std::fs::read_to_string(dir.join("comm")).unwrap_or_default();
+        let cmdline = std::fs::read(dir.join("cmdline")).unwrap_or_default();
+        proc_entry_matches(&comm, &cmdline, image_name)
+    })
+}
+
+/// Whether one `/proc/<pid>` entry is `image_name`, by its `comm` (which the
+/// kernel cuts to 15 bytes) or by the file name of its first argument.
+#[cfg(not(windows))]
+fn proc_entry_matches(comm: &str, cmdline: &[u8], image_name: &str) -> bool {
+    if comm.trim_end().eq_ignore_ascii_case(image_name) {
+        return true;
+    }
+    let argv0 = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+    let argv0 = String::from_utf8_lossy(argv0);
+    argv0
+        .rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(image_name))
 }
 
 /// The outcome of a child process run to completion via [`wait_for_output`]
@@ -276,4 +372,54 @@ macro_rules! append_line {
         text.push_str($line);
         $window.$set(text.into());
     }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_names_follow_the_platform() {
+        let expected = if cfg!(windows) { "acr_export.exe" } else { "acr_export" };
+        assert_eq!(platform_binary_name("acr_export.exe"), expected);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn proc_entries_match_by_comm_or_first_argument() {
+        assert!(proc_entry_matches("acr.exe\n", b"", "acr.exe"));
+        assert!(proc_entry_matches("ACR.exe\n", b"", "acr.exe"));
+        assert!(proc_entry_matches(
+            "Main Thread\n",
+            b"Z:\\games\\Assetto Corsa Rally\\acr.exe\0-foo\0",
+            "acr.exe"
+        ));
+        assert!(proc_entry_matches("x\n", b"/opt/acr.exe\0", "acr.exe"));
+        // Only a mention in a later argument, or a longer name, is not a match.
+        assert!(!proc_entry_matches("grep\n", b"grep\0acr.exe\0", "acr.exe"));
+        assert!(!proc_entry_matches("acr_export\n", b"./notacr.exe\0", "acr.exe"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_and_wait_reports_lines_and_exit_code() {
+        let mut lines = Vec::new();
+        let result = run_and_wait(
+            Path::new("sh"),
+            &["-c", "echo out; echo err >&2; exit 3"],
+            |is_stderr, line| lines.push((is_stderr, line.to_string())),
+        )
+        .unwrap();
+        lines.sort();
+        assert_eq!(lines, vec![(false, "out".to_string()), (true, "err".to_string())]);
+        assert_eq!(result.exit_code, Some(3));
+        assert!(!result.succeeded());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn children_get_no_stdin_to_block_on() {
+        let result = run_and_wait(Path::new("sh"), &["-c", "read x; echo done"], |_, _| {}).unwrap();
+        assert_eq!(result.last_line, "done");
+    }
 }

@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use acc_shared_memory_rs::{ACCError, ACCSharedMemory};
+use serde_json::Value;
+
+use crate::status::{self, State};
 
 fn stop_requested(stop_path: &Path) -> bool {
     if stop_path.exists() {
@@ -26,6 +29,7 @@ pub fn open_or_wait(
     stop_path: &Path,
 ) -> Result<Option<ACCSharedMemory>, Box<dyn std::error::Error>> {
     let poll = Duration::from_millis(500);
+    let mut waiting = false;
     let mut last_msg = std::time::Instant::now() - Duration::from_secs(10);
 
     loop {
@@ -37,9 +41,14 @@ pub fn open_or_wait(
         match ACCSharedMemory::new() {
             Ok(acc) => {
                 eprintln!("Connected to ACC shared memory.");
+                status::emit(State::Connected, "Connected to the game", Value::Null);
                 return Ok(Some(acc));
             }
             Err(ACCError::SharedMemoryNotAvailable) => {
+                if !waiting {
+                    waiting = true;
+                    status::emit(State::Waiting, "Waiting for the game", Value::Null);
+                }
                 if last_msg.elapsed() >= Duration::from_secs(5) {
                     eprintln!("Waiting for ACC shared memory (start ACC / enter a session)…");
                     last_msg = std::time::Instant::now();
@@ -48,6 +57,39 @@ pub fn open_or_wait(
             }
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+/// Turns "was there a live frame just now?" into `recording` / `idle` changes.
+/// Going idle takes a second without live frames, so a short gap in the
+/// game's updates is not reported.
+#[derive(Default)]
+pub struct Activity {
+    recording: bool,
+    reported: bool,
+    last_live: Option<std::time::Instant>,
+}
+
+impl Activity {
+    pub fn is_recording(&self) -> bool {
+        self.recording
+    }
+
+    /// `Some(true)` when recording (re)starts, `Some(false)` when it pauses.
+    pub fn observe(&mut self, live: bool, now: std::time::Instant) -> Option<bool> {
+        if live {
+            self.last_live = Some(now);
+        }
+        let since = *self.last_live.get_or_insert(now);
+        let recording = live || (self.recording && now - since < Duration::from_secs(1));
+        let changed = recording != self.recording
+            || (!self.reported && !recording && now - since >= Duration::from_secs(1));
+        if !changed {
+            return None;
+        }
+        self.recording = recording;
+        self.reported = true;
+        Some(recording)
     }
 }
 
@@ -67,6 +109,22 @@ fn is_live_values(status: acc_shared_memory_rs::enums::AccStatus, fuel: f32, rpm
 mod tests {
     use super::*;
     use acc_shared_memory_rs::enums::AccStatus;
+
+    #[test]
+    fn activity_reports_changes_once_and_ignores_short_gaps() {
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let mut a = Activity::default();
+        assert_eq!(a.observe(false, at(0)), None);
+        assert_eq!(a.observe(false, at(1000)), Some(false));
+        assert_eq!(a.observe(false, at(5000)), None);
+        assert_eq!(a.observe(true, at(5100)), Some(true));
+        assert_eq!(a.observe(true, at(5103)), None);
+        assert_eq!(a.observe(false, at(5500)), None);
+        assert_eq!(a.observe(true, at(5600)), None);
+        assert_eq!(a.observe(false, at(6599)), None);
+        assert_eq!(a.observe(false, at(6600)), Some(false));
+    }
 
     #[test]
     fn live_status_counts_as_live_regardless_of_physics() {

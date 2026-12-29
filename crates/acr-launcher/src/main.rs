@@ -23,6 +23,7 @@ use acc_shared_memory_rs::{ACCError, ACCSharedMemory};
 use slint::ComponentHandle;
 
 pub mod analysis_export_panel;
+mod background;
 pub mod export_panel;
 pub mod grip_estimator_panel;
 pub mod hotkeys;
@@ -30,6 +31,12 @@ pub mod launcher_config;
 pub mod plot_recording_panel;
 pub mod process;
 pub mod recorder_panel;
+mod recordings;
+mod recordings_panel;
+mod savegame;
+mod sde;
+mod setups_panel;
+mod status_pill;
 pub mod telemetry_bridge_panel;
 pub mod track_match_panel;
 
@@ -148,9 +155,8 @@ fn spawn_status_poll(window: &AppWindow, running: Arc<AtomicBool>) {
 }
 
 /// AC Rally's Steam App ID — used to build the `steam://run/<id>` URI that
-/// `on_launch_acr` hands off to `explorer` (Steam registers this protocol
-/// on install; `explorer` invoking it is the same mechanism a desktop
-/// shortcut or Start Menu entry uses).
+/// `on_launch_acr` hands off to the desktop's URI handler (Steam registers
+/// this protocol on install, the same mechanism a desktop shortcut uses).
 const ACR_STEAM_APP_ID: &str = "3917090";
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -158,9 +164,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let state: Rc<RefCell<AppState>> = Rc::new(RefCell::new(AppState::default()));
 
     window.on_launch_acr(|| {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("steam://run/{ACR_STEAM_APP_ID}"))
-            .spawn();
+        process::open_external(&format!("steam://run/{ACR_STEAM_APP_ID}"));
     });
 
     export_panel::init(&window, state.clone());
@@ -171,6 +175,9 @@ fn main() -> Result<(), slint::PlatformError> {
     grip_estimator_panel::init(&window, state.clone());
     telemetry_bridge_panel::init(&window, state.clone());
     analysis_export_panel::init(&window, state.clone());
+    sde::init(&window);
+    recordings_panel::init(&window, state.clone());
+    setups_panel::init(&window, state.clone());
 
     let poll_running = Arc::new(AtomicBool::new(true));
     spawn_status_poll(&window, poll_running.clone());

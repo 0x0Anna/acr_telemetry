@@ -26,6 +26,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Weak};
 
 use crate::process;
+use crate::status_pill::{StatusTracker, Update};
 use crate::{AppState, AppWindow};
 
 /// Register all `track-match-*` callbacks on `window`. Call once from
@@ -217,7 +218,7 @@ fn set_refs_label(window: &AppWindow, paths: &[PathBuf]) {
 /// `recorder_panel.rs`'s `start_recording`.
 fn start_live(window: &AppWindow, refs_arg: String) {
     let binary_path = process::resolve_binary("acr_track_match.exe");
-    let args = ["--refs", refs_arg.as_str(), "--live"];
+    let args = ["--refs", refs_arg.as_str(), "--live", acr_recorder::status::FLAG];
 
     let child = match process::spawn_hidden(&binary_path, &args) {
         Ok(child) => child,
@@ -237,13 +238,13 @@ fn start_live(window: &AppWindow, refs_arg: String) {
 
     let window_weak = window.as_weak();
     std::thread::spawn(move || {
-        let result = process::wait_for_output(child, |_is_stderr, line| {
+        let mut tracker = StatusTracker::new(legacy_status);
+        let result = process::wait_for_output(child, |is_stderr, line| {
             let window_weak = window_weak.clone();
-            let line = line.to_string();
+            let update = tracker.observe(is_stderr, line);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = window_weak.upgrade() {
-                    update_status_pill(&window, &line);
-                    append_log(&window, &line);
+                    apply_status(&window, update);
                 }
             });
         });
@@ -263,17 +264,32 @@ fn start_live(window: &AppWindow, refs_arg: String) {
     });
 }
 
-fn update_status_pill(window: &AppWindow, line: &str) {
+/// Pill text from the human-readable output, for tools without `--status-json`.
+fn legacy_status(line: &str) -> Option<Update> {
     if line.contains("live mode started") {
-        window.set_track_match_status_pill("Waiting for ACC/AC Rally…".into());
+        Update::pill("Waiting for ACC/AC Rally…")
     } else if line.contains("ACC telemetry active") {
-        window.set_track_match_status_pill("Connected".into());
+        Update::pill("Connected")
     } else if line.contains("start armed:") {
-        window.set_track_match_status_pill("Session armed".into());
+        Update::pill("Session armed")
     } else if line.contains("track locked:") {
-        window.set_track_match_status_pill("Track locked".into());
+        Update::pill("Track locked")
     } else if line.contains("Stop file detected") {
-        window.set_track_match_status_pill("Stopping…".into());
+        Update::pill("Stopping…")
+    } else {
+        None
+    }
+}
+
+fn apply_status(window: &AppWindow, update: Update) {
+    if let Some(pill) = update.pill {
+        window.set_track_match_status_pill(pill.into());
+    }
+    if let Some(problem) = update.problem {
+        window.set_track_match_status_text(problem.into());
+    }
+    if let Some(line) = update.log {
+        append_log(window, &line);
     }
 }
 

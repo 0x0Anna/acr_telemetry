@@ -73,6 +73,11 @@ unit = "g"
 source = "g_force_y"
 
 [[channels]]
+name = "g_force_z"
+unit = "g"
+source = "g_force_z"
+
+[[channels]]
 name = "g_force_total"
 unit = "g"
 source = "g_force_total"

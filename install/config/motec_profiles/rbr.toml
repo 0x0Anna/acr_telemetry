@@ -1,5 +1,4 @@
 # RBR MoTeC v105-style names (previous default export). Use when your i2 workspace
-# expects sim channel ids (speed, steering, LF.suspensionTravel, …).
 
 description = "RBR MoTeC v105 / sim-style channel names"
 
@@ -297,12 +296,12 @@ source = "abs"
 
 [[channels]]
 name = "airTemp"
-unit = "C"
+unit = "K"
 source = "air_temp"
 
 [[channels]]
 name = "roadTemp"
-unit = "C"
+unit = "K"
 source = "road_temp"
 
 [[channels]]

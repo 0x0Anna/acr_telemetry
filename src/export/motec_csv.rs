@@ -4,15 +4,21 @@
 
 use std::io::Write;
 
+use super::meta::ExportMeta;
 use crate::record::{GraphicsRecord, PhysicsRecord};
 
 /// Write full physics records to MoTeC-compatible CSV with proper header.
+///
+/// `distance_m` (one value per record, see [`super::distance`]) becomes the
+/// last column, `distance_traveled`. Without it the column doesn't exist.
 pub fn write_csv(
     w: &mut impl Write,
     records: &[PhysicsRecord],
     sample_rate_hz: u32,
-    recording_start_utc: Option<&str>,
+    meta: &ExportMeta,
+    distance_m: Option<&[f64]>,
 ) -> std::io::Result<()> {
+    let distance_m = distance_m.filter(|d| d.len() == records.len());
     // Sample timing comes from the recorded capture times, not a fixed 1/rate
     // step: the real rate varies during a session, so len * (1/333) misstates
     // Duration / End Time (328 s reported for a 300 s capture).
@@ -22,7 +28,7 @@ pub fn write_csv(
     let duration_secs = time_secs.last().copied().unwrap_or(0.0) as f64;
 
     // Channel names and units (must match row data)
-    let (names, units): (Vec<&str>, Vec<&str>) = (
+    let (mut names, mut units): (Vec<&str>, Vec<&str>) = (
         vec![
             "Time",
             "packet_id",
@@ -256,15 +262,23 @@ pub fn write_csv(
             "", "", "", "",
         ],
     );
+    if distance_m.is_some() {
+        names.push("distance_traveled");
+        units.push("m");
+    }
 
-    let (log_date, log_time) = crate::utc_time::motec_log_date_time(recording_start_utc);
+    let (log_date, log_time) =
+        crate::utc_time::motec_log_date_time(meta.recording_start_utc.as_deref());
+    let venue = meta.venue.as_deref().unwrap_or("AC Rally");
+    let vehicle = meta.vehicle.as_deref().unwrap_or("Telemetry");
+    let driver = meta.driver.as_deref().unwrap_or("");
 
     // MoTeC CSV header (pyxrk-dev structure)
     let header_rows: Vec<Vec<String>> = vec![
         vec!["Format".into(), "MoTeC CSV File".into(), "".into(), "".into(), "Workbook".into()],
-        vec!["Venue".into(), "AC Rally".into(), "".into(), "".into(), "Worksheet".into()],
-        vec!["Vehicle".into(), "Telemetry".into(), "".into(), "Vehicle Desc".into()],
-        vec!["Driver".into(), "".into(), "".into(), "".into(), "Engine ID".into()],
+        vec!["Venue".into(), venue.into(), "".into(), "".into(), "Worksheet".into()],
+        vec!["Vehicle".into(), vehicle.into(), "".into(), "Vehicle Desc".into()],
+        vec!["Driver".into(), driver.into(), "".into(), "".into(), "Engine ID".into()],
         vec!["Device".into(), "ACR Recorder".into()],
         vec!["Comment".into(), "acr_recorder export".into(), "".into(), "".into(), "Session".into(), "Practice".into()],
         vec!["Log Date".into(), log_date.clone(), "".into(), "".into(), "Origin Time".into(), "0".into(), "s".into()],
@@ -287,7 +301,7 @@ pub fn write_csv(
     let b = |v: bool| if v { 1.0 } else { 0.0 };
     for (i, r) in records.iter().enumerate() {
         let time = time_secs.get(i).copied().unwrap_or(0.0) as f64;
-        let row = vec![
+        let mut row = vec![
             format!("{:.6}", time),
             format!("{}", r.packet_id),
             format!("{:.6}", r.gas),
@@ -486,14 +500,21 @@ pub fn write_csv(
             format!("{:.4}", r.g_vibration),
             format!("{:.4}", r.abs_vibration),
         ];
+        if let Some(d) = distance_m {
+            row.push(format!("{:.3}", d[i]));
+        }
         writeln!(w, "{}", quote_row(&row))?;
     }
 
     Ok(())
 }
 
+/// Quote every field, doubling quotes inside it (RFC 4180).
 fn quote_row(row: &[String]) -> String {
-    row.iter().map(|s| format!("\"{}\"", s)).collect::<Vec<_>>().join(",")
+    row.iter()
+        .map(|s| format!("\"{}\"", s.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 
@@ -705,7 +726,7 @@ mod tests {
             })
             .collect();
         let mut out = Vec::new();
-        write_csv(&mut out, &recs, 333, None).unwrap();
+        write_csv(&mut out, &recs, 333, &ExportMeta::default(), None).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("\"End Time\",\"2\",\"s\""), "{}", text.lines().nth(8).unwrap());
         assert!(text.contains("\"Duration\",\"2\",\"s\""), "{}", text.lines().nth(9).unwrap());
@@ -718,7 +739,7 @@ mod tests {
     fn units_row_lines_up_with_channel_names() {
         let recs = vec![minimal_physics_record()];
         let mut out = Vec::new();
-        write_csv(&mut out, &recs, 333, None).unwrap();
+        write_csv(&mut out, &recs, 333, &ExportMeta::default(), None).unwrap();
         let text = String::from_utf8(out).unwrap();
         let rows: Vec<Vec<String>> = text
             .lines()
@@ -751,5 +772,46 @@ mod tests {
         ] {
             assert_eq!(unit(name), want, "unit for {name}");
         }
+    }
+
+    fn lines(records: usize, meta: &ExportMeta, distance: Option<&[f64]>) -> Vec<String> {
+        let recs = vec![minimal_physics_record(); records];
+        let mut out = Vec::new();
+        write_csv(&mut out, &recs, 333, meta, distance).unwrap();
+        String::from_utf8(out).unwrap().lines().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn header_without_statics_keeps_the_fixed_text() {
+        let l = lines(1, &ExportMeta::default(), None);
+        assert_eq!(l[0], r#""Format","MoTeC CSV File","","","Workbook""#);
+        assert_eq!(l[1], r#""Venue","AC Rally","","","Worksheet""#);
+        assert_eq!(l[2], r#""Vehicle","Telemetry","","Vehicle Desc""#);
+        assert_eq!(l[3], r#""Driver","","","","Engine ID""#);
+    }
+
+    #[test]
+    fn header_uses_the_session_and_escapes_quotes() {
+        let meta = ExportMeta {
+            venue: Some("Col, de Turini".into()),
+            vehicle: Some("206 \"WRC\"".into()),
+            driver: Some("Alex".into()),
+            recording_start_utc: None,
+        };
+        let l = lines(1, &meta, None);
+        assert_eq!(l[1], r#""Venue","Col, de Turini","","","Worksheet""#);
+        assert_eq!(l[2], r#""Vehicle","206 ""WRC""","","Vehicle Desc""#);
+        assert_eq!(l[3], r#""Driver","Alex","","","Engine ID""#);
+    }
+
+    #[test]
+    fn distance_is_the_last_column_or_absent() {
+        let without = lines(2, &ExportMeta::default(), None);
+        let with = lines(2, &ExportMeta::default(), Some(&[1.5, 2.25]));
+        for (row, end) in [(14, "\"distance_traveled\""), (15, "\"m\""), (16, "\"1.500\""), (17, "\"2.250\"")] {
+            assert_eq!(with[row], format!("{},{end}", without[row]));
+        }
+        // A series of the wrong length can't be attributed to rows.
+        assert_eq!(lines(2, &ExportMeta::default(), Some(&[1.0])), without);
     }
 }

@@ -8,12 +8,14 @@
 //!   acr_analysis_export <recording_id> [--grafana-db PATH] [--telemetry-db PATH] [--analysis-db PATH]
 //!   acr_analysis_export --serve [--port PORT] [--grafana-db PATH] [--telemetry-db PATH] [--analysis-db PATH]
 //!
+//! --status-json: print state changes as JSON lines on stdout.
 //! --serve: HTTP on /export?recording_id=X. analysis.db default: same dir as telemetry.db.
 
 use std::fs;
 use std::path::Path;
 
 use acr_recorder::config;
+use acr_recorder::status::{self, State};
 use rusqlite::Connection;
 use tiny_http::{Response, Server};
 
@@ -393,15 +395,24 @@ fn parse_paths(args: &[String]) -> (Option<std::path::PathBuf>, Option<std::path
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    status::init("acr_analysis_export", &args);
+    args.retain(|a| a != status::FLAG);
+    status::finish(run(args))
+}
+
+fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     if args.is_empty() {
         eprintln!("Usage:");
         eprintln!("  acr_analysis_export <recording_id> [--grafana-db PATH] [--telemetry-db PATH] [--analysis-db PATH]");
         eprintln!("  acr_analysis_export --serve [--port PORT] [--grafana-db PATH] [--telemetry-db PATH] [--analysis-db PATH]");
         eprintln!("");
+        eprintln!("  --status-json   Print state changes as JSON lines on stdout.");
         eprintln!("  Writes to analysis.db (default: same dir as telemetry.db).");
         std::process::exit(1);
     }
+
+    status::emit(State::Starting, "", serde_json::Value::Null);
 
     if args[0] == "--serve" {
         let rest: Vec<String> = args.into_iter().skip(1).collect();
@@ -438,6 +449,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             port, stop_path.display()
         );
 
+        let running = |message: String| {
+            status::emit(
+                State::Running,
+                message,
+                serde_json::json!({
+                    "port": port,
+                    "url": format!("http://localhost:{port}/export"),
+                    "stop_file": stop_path.to_string_lossy(),
+                }),
+            );
+        };
+        running("Serving".into());
+
         loop {
             match server.recv_timeout(std::time::Duration::from_secs(1)) {
                 Ok(Some(mut req)) => {
@@ -451,10 +475,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
                     let (status, body) = if path == "/export" {
                         match recording_id {
-                            Some(rid) => match run_export(rid, &grafana_db, &telemetry_db, &analysis_db) {
-                                Ok(msg) => (200, format!("<html><body>{}</body></html>", msg)),
-                                Err(e) => (500, format!("<html><body>Error: {}</body></html>", e)),
-                            },
+                            Some(rid) => {
+                                let data = serde_json::json!({ "recording_id": rid });
+                                status::emit(State::Busy, format!("Exporting recording {rid}"), data.clone());
+                                match run_export(rid, &grafana_db, &telemetry_db, &analysis_db) {
+                                    Ok(msg) => {
+                                        running(msg.clone());
+                                        (200, format!("<html><body>{}</body></html>", msg))
+                                    }
+                                    Err(e) => {
+                                        status::emit(State::Warning, format!("Recording {rid}: {e}"), data);
+                                        running("Serving".into());
+                                        (500, format!("<html><body>Error: {}</body></html>", e))
+                                    }
+                                }
+                            }
                             None => (400, "<html><body>Missing recording_id</body></html>".into()),
                         }
                     } else {
@@ -466,6 +501,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(None) => {}
                 Err(e) => {
                     eprintln!("acr_analysis_export: server error: {e}");
+                    status::emit(State::Warning, format!("server error: {e}"), serde_json::Value::Null);
                     break;
                 }
             }
@@ -473,6 +509,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if stop_path.exists() {
                 let _ = std::fs::remove_file(&stop_path);
                 eprintln!("Stop file detected; shutting down...");
+                status::emit(State::Stopping, "", serde_json::Value::Null);
                 break;
             }
         }

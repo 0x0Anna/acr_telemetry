@@ -3,8 +3,9 @@ ACR Recorder – Windows package
 
 Executables (run from this install folder):
 
-  acr_launcher.exe          GUI launcher: Status/Record/Export/Track Match/Plot
-                             Recording/Grip Estimator/Telemetry Bridge/Hotkeys
+  acr_launcher.exe          GUI launcher: Status/Record/Recordings/Export/
+                             Track Match/Plot Recording/Grip Estimator/
+                             Telemetry Bridge/Analysis Export/Setups/Hotkeys
   acr_recorder.exe          Record telemetry while ACC / AC Rally is running
   acr_motec.exe             Live MoTeC .ld recording (no .rkyv)
   acr_export.exe            Export .rkyv to CSV, SQLite, and MoTeC .ld
@@ -50,6 +51,7 @@ Quick start
 
   config-examples\          Commented TOML templates from the repo
 
-More documentation: docs\ folder (all guides) and https://github.com/decnet100/acr_telemetry
+More documentation: docs\ folder (all guides) and https://github.com/0x0Anna/acr_telemetry
+(fork of https://github.com/decnet100/acr_telemetry)
 
 License: PolyForm Noncommercial 1.0.0 (see LICENSE)

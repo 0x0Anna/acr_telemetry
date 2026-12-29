@@ -31,7 +31,7 @@ source = "g_force_x"
 [[channels]]
 name = "G Force Long"
 unit = "G"
-source = "g_force_y"
+source = "g_force_z"
 
 [[channels]]
 name = "Gear"
@@ -126,12 +126,12 @@ source = "abs"
 
 [[channels]]
 name = "Air Temp"
-unit = "C"
+unit = "K"
 source = "air_temp"
 
 [[channels]]
 name = "Road Temp"
-unit = "C"
+unit = "K"
 source = "road_temp"
 
 [[channels]]
