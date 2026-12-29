@@ -123,7 +123,12 @@ fn is_physics_recording(path: &Path) -> bool {
 fn read_recording(path: PathBuf, folders: &Folders, in_database: &HashSet<String>) -> Recording {
     let mut r = Recording::default();
     match rkyv_format::summarize_physics(&path) {
-        Ok(summary) => r.duration_secs = summary.duration_secs,
+        Ok(summary) => {
+            r.duration_secs = summary.duration_secs;
+            if summary.samples == 0 {
+                r.problem = Some("Empty: no driving data".into());
+            }
+        }
         Err(e) => r.problem = Some(format!("Unreadable recording: {e}")),
     }
     if let Some(statics) = rkyv_format::load_statics(&path) {
@@ -325,11 +330,15 @@ mod tests {
         write_recording(&dir.path().join("bare.rkyv"), None, 1.0).unwrap();
         std::fs::remove_file(dir.path().join("bare.json")).unwrap();
         std::fs::write(dir.path().join("broken.rkyv"), b"nonsense").unwrap();
+        // Only the file header, as when recording stops before driving starts.
+        let header = &std::fs::read(&good).unwrap()[..16];
+        std::fs::write(dir.path().join("empty.rkyv"), header).unwrap();
+        std::fs::copy(dir.path().join("acc_physics_1.json"), dir.path().join("empty.json")).unwrap();
         std::fs::write(dir.path().join("other.txt"), b"x").unwrap();
 
         let all = scan(&folders(&dir)).unwrap();
         let find = |name: &str| all.iter().find(|r| r.name() == name).unwrap();
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 4);
         let r = find("acc_physics_1");
         assert_eq!((r.track.as_str(), r.car.as_str()), ("Alsace", "Fabia"));
         assert_eq!((r.label.as_str(), r.notes.as_str()), ("Softer", "understeer"));
@@ -338,6 +347,7 @@ mod tests {
         assert_eq!(r.exported_text(), "");
         assert!(find("bare").started.is_some());
         assert!(find("broken").problem.is_some());
+        assert!(find("empty").problem.as_deref().unwrap().starts_with("Empty"));
         // Looking at the database must not create it.
         assert!(!dir.path().join("telemetry.db").exists());
     }

@@ -149,7 +149,7 @@ These strings are the only valid `source` values (from `motec_profile.rs`).
 
 | `source` | Description |
 |----------|-------------|
-| `car_pos_x`, `car_pos_y`, `car_pos_z` | Average of four tyre contact points |
+| `car_pos_x`, `car_pos_y`, `car_pos_z` | Average contact point of the tyres on the ground (0 when all are in the air) |
 | `tyre_contact_x_fl` … `tyre_contact_z_rr` | Per-corner contact point (m) |
 
 ### Tyres, brakes, wheels
@@ -173,6 +173,11 @@ Every other field in [FIELDS.md](FIELDS.md) has a source of the same name, in th
 | `source` | Description |
 |----------|-------------|
 | `graphics_pos_x`, `graphics_pos_y`, `graphics_pos_z` | World coordinates from graphics packet; resampled to physics length |
+| `distance_traveled` | The game's distance counter in metres, matched to the physics samples as in the CSV (see [EXPORT.md](EXPORT.md)); left out when it can't be matched |
+
+### Timing
+
+An `.ld` channel has a fixed rate and no timestamps, while the recorder's rate varies. The exporter therefore puts all channels on a constant clock, using the latest sample at each tick, so times in the `.ld` match the `Time` column of the CSV.
 
 Sim-only channels (lambda, oil pressure, ECU maps, etc.) are **not** available from ACC/AC Rally physics and cannot be filled by these profiles.
 

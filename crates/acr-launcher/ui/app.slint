@@ -218,6 +218,9 @@ export component AppWindow inherits Window {
     title: "acr_telemetry launcher";
     preferred-width: 1000px;
     preferred-height: 700px;
+    // Below this the tab titles overlap and the last tabs can't be reached.
+    min-width: 1000px;
+    min-height: 600px;
 
     // Live "is ACC/AC Rally running" text, pushed from Rust's background
     // poll thread (see src/main.rs's status-poll thread and

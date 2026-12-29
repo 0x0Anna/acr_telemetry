@@ -349,6 +349,12 @@ source = "graphics_pos_z"
 graphics = true
 
 [[channels]]
+name = "distance_traveled"
+unit = "m"
+source = "distance_traveled"
+graphics = true
+
+[[channels]]
 name = "clutch"
 unit = ""
 source = "clutch"
