@@ -28,6 +28,8 @@ pub(crate) struct Recording {
     pub(crate) in_database: bool,
     pub(crate) label: String,
     pub(crate) notes: String,
+    /// Nothing was recorded. A file with data that can't be read is not empty.
+    pub(crate) empty: bool,
     /// Why the file or its notes can't be read.
     pub(crate) problem: Option<String>,
 }
@@ -125,8 +127,11 @@ fn read_recording(path: PathBuf, folders: &Folders, in_database: &HashSet<String
     match rkyv_format::summarize_physics(&path) {
         Ok(summary) => {
             r.duration_secs = summary.duration_secs;
-            if summary.samples == 0 {
+            r.empty = summary.samples == 0 && !summary.cut_off;
+            if r.empty {
                 r.problem = Some("Empty: no driving data".into());
+            } else if summary.samples == 0 {
+                r.problem = Some("Cut off: no readable data".into());
             }
         }
         Err(e) => r.problem = Some(format!("Unreadable recording: {e}")),
@@ -253,9 +258,9 @@ pub(crate) fn files_of(recording: &Path) -> Vec<PathBuf> {
 }
 
 /// Delete exactly `files`, a list from [`files_of`] that the user confirmed.
-/// The physics file goes first: if it can't be deleted, nothing is. After that
-/// the rest is attempted even if one fails. The error says what was deleted
-/// and what is left.
+/// Nothing is deleted if another program has one of them open, or if the physics
+/// file, which goes first, can't be deleted. After that the rest is attempted
+/// even if one fails. The error says what was deleted and what is left.
 pub(crate) fn delete(files: &[PathBuf], now: SystemTime) -> Result<(), String> {
     let recently_written = files.iter().any(|f| {
         modified(f).is_some_and(|t| now.duration_since(t).unwrap_or_default() < IN_USE_WINDOW)
@@ -263,6 +268,11 @@ pub(crate) fn delete(files: &[PathBuf], now: SystemTime) -> Result<(), String> {
     });
     if recently_written {
         return Err("Nothing was deleted: the recording was written to a few seconds ago and may still be running.".into());
+    }
+    for file in files {
+        if let Some(e) = held_open(file) {
+            return Err(format!("Nothing was deleted: {}: {e}", file_name(file)));
+        }
     }
     let mut deleted = Vec::new();
     let mut left = Vec::new();
@@ -279,6 +289,63 @@ pub(crate) fn delete(files: &[PathBuf], now: SystemTime) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("Deleted {}. Not deleted: {}", deleted.join(", "), left.join(", ")))
+}
+
+/// The error if another program keeps `file` from being deleted.
+#[cfg(windows)]
+fn held_open(file: &Path) -> Option<std::io::Error> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const SHARE_ALL: u32 = 7;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let opened = std::fs::OpenOptions::new().access_mode(DELETE).share_mode(SHARE_ALL).open(file);
+    opened.err().filter(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+}
+
+/// Elsewhere an open file can be deleted.
+#[cfg(not(windows))]
+fn held_open(_file: &Path) -> Option<std::io::Error> {
+    None
+}
+
+/// A recording to delete, with the files the user was asked about.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Doomed {
+    pub(crate) path: PathBuf,
+    pub(crate) files: Vec<PathBuf>,
+    /// Picked because it is empty: keep it if it no longer is.
+    pub(crate) only_if_empty: bool,
+}
+
+/// Delete several recordings, each as [`delete`] does; one that fails doesn't
+/// stop the others. Returns what to tell the user.
+pub(crate) fn delete_all(doomed: &[Doomed], now: SystemTime) -> String {
+    let mut deleted = 0;
+    let mut kept = Vec::new();
+    for d in doomed {
+        let result = if d.only_if_empty && !is_empty(&d.path) {
+            Err("Nothing was deleted: it is not empty any more.".into())
+        } else {
+            delete(&d.files, now)
+        };
+        match result {
+            Ok(()) => deleted += 1,
+            Err(e) => kept.push((file_name(&d.path), e)),
+        }
+    }
+    match (doomed.len(), kept.as_slice()) {
+        (_, []) if deleted == 1 => "Deleted.".into(),
+        (_, []) => format!("Deleted {deleted} recordings."),
+        (1, [(_, e)]) => e.clone(),
+        (all, [(name, e), rest @ ..]) => {
+            let more = if rest.is_empty() { String::new() } else { format!(" (and {} more)", rest.len()) };
+            format!("Deleted {deleted} of {all} recordings. {name}{more}: {e}")
+        }
+    }
+}
+
+fn is_empty(path: &Path) -> bool {
+    rkyv_format::summarize_physics(path).is_ok_and(|s| s.samples == 0 && !s.cut_off)
 }
 
 pub(crate) fn file_name(path: &Path) -> String {
@@ -334,11 +401,16 @@ mod tests {
         let header = &std::fs::read(&good).unwrap()[..16];
         std::fs::write(dir.path().join("empty.rkyv"), header).unwrap();
         std::fs::copy(dir.path().join("acc_physics_1.json"), dir.path().join("empty.json")).unwrap();
+        // Ends inside the first chunk: there is data, but none that can be read.
+        std::fs::write(dir.path().join("cut.rkyv"), &std::fs::read(&good).unwrap()[..200]).unwrap();
+        std::fs::copy(dir.path().join("acc_physics_1.json"), dir.path().join("cut.json")).unwrap();
+        // The recorder was killed before it wrote anything.
+        std::fs::write(dir.path().join("zero.rkyv"), b"").unwrap();
         std::fs::write(dir.path().join("other.txt"), b"x").unwrap();
 
         let all = scan(&folders(&dir)).unwrap();
         let find = |name: &str| all.iter().find(|r| r.name() == name).unwrap();
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 6);
         let r = find("acc_physics_1");
         assert_eq!((r.track.as_str(), r.car.as_str()), ("Alsace", "Fabia"));
         assert_eq!((r.label.as_str(), r.notes.as_str()), ("Softer", "understeer"));
@@ -348,6 +420,10 @@ mod tests {
         assert!(find("bare").started.is_some());
         assert!(find("broken").problem.is_some());
         assert!(find("empty").problem.as_deref().unwrap().starts_with("Empty"));
+        assert!(find("cut").problem.as_deref().unwrap().starts_with("Cut off"));
+        let mut empty: Vec<String> = all.iter().filter(|r| r.empty).map(Recording::name).collect();
+        empty.sort();
+        assert_eq!(empty, ["empty", "zero"]);
         // Looking at the database must not create it.
         assert!(!dir.path().join("telemetry.db").exists());
     }
@@ -428,6 +504,31 @@ mod tests {
     }
 
     #[test]
+    fn deleting_several_goes_on_after_a_failure_and_keeps_what_is_not_empty() {
+        let dir = TestDir::new("delete_all");
+        let path = |name: &str| dir.path().join(name);
+        write_recording(&path("driven.rkyv"), None, 1.0).unwrap();
+        for name in ["e1", "e2"] {
+            let header = &std::fs::read(path("driven.rkyv")).unwrap()[..16];
+            std::fs::write(path(&format!("{name}.rkyv")), header).unwrap();
+            std::fs::copy(path("driven.json"), path(&format!("{name}.json"))).unwrap();
+        }
+        let doomed = |name: &str, only_if_empty| {
+            let path = path(name);
+            Doomed { files: files_of(&path), path, only_if_empty }
+        };
+        // Data arrived between the question and the answer.
+        let all = [doomed("driven.rkyv", true), doomed("e1.rkyv", true), doomed("e2.rkyv", true)];
+        let text = delete_all(&all, later());
+        assert!(text.starts_with("Deleted 2 of 3 recordings. driven.rkyv: Nothing was deleted"), "{text}");
+        assert!(path("driven.rkyv").exists() && path("driven.json").exists());
+        assert!(!path("e1.rkyv").exists() && !path("e2.json").exists());
+
+        assert_eq!(delete_all(&[doomed("driven.rkyv", false)], later()), "Deleted.");
+        assert!(!path("driven.rkyv").exists());
+    }
+
+    #[test]
     fn a_failed_delete_says_what_is_gone_and_what_is_left() {
         let dir = TestDir::new("delete_fails");
         let path = |name: &str| dir.path().join(name);
@@ -444,6 +545,26 @@ mod tests {
         let e = delete(&[path("r.rkyv"), path("r.json"), path("r.notes.json")], now).unwrap_err();
         assert!(e.starts_with("Deleted r.rkyv, r.notes.json. Not deleted: r.json ("), "{e}");
         assert!(!path("r.rkyv").exists() && !path("r.notes.json").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_open_elsewhere_keeps_the_whole_recording() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TestDir::new("delete_held_open");
+        for f in ["r.rkyv", "r.json", "r.notes.json"] {
+            std::fs::write(dir.path().join(f), b"x").unwrap();
+        }
+        let files = files_of(&dir.path().join("r.rkyv"));
+        // Others may read and write it, but not delete it.
+        let open = std::fs::OpenOptions::new().read(true).share_mode(3).open(dir.path().join("r.json")).unwrap();
+        let e = delete(&files, later()).unwrap_err();
+        assert!(e.starts_with("Nothing was deleted: r.json: "), "{e}");
+        assert_eq!(files_of(&dir.path().join("r.rkyv")), files);
+
+        drop(open);
+        delete(&files, later()).unwrap();
+        assert!(files_of(&dir.path().join("r.rkyv")).is_empty());
     }
 
     #[test]

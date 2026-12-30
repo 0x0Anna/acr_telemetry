@@ -1,5 +1,7 @@
 # acr-launcher — Phase 3: Grip Estimator, Plot Recording, Telemetry Bridge tabs
 
+> Record of finished work. What is still open is in [BACKLOG.md](../BACKLOG.md).
+
 Written after implementation (the three panel modules already shipped referencing
 "phase 3" in their header doc comments with no phase-3 plan file to point at — this
 closes that gap) rather than before it, so this reads as a record of what was built and

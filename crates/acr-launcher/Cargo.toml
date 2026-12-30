@@ -23,6 +23,8 @@ chrono = "0.4"
 
 [dev-dependencies]
 acr_recorder = { path = "../..", features = ["test-support"] }
+# Windows without a display. Must be the exact version that `slint` uses.
+i-slint-backend-testing = "=1.17.1"
 
 [target.'cfg(windows)'.dependencies]
 # Windows-only, like the game: on Linux it would need the udev headers.

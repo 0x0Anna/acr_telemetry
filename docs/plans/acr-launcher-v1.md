@@ -1,5 +1,7 @@
 # Slint launcher for acr_telemetry — v1 (status, record, export)
 
+> Record of finished work. What is still open is in [BACKLOG.md](../BACKLOG.md).
+
 Planning artifact from a Claude Code session, kept in-repo so future sessions/subagents
 can pick up implementation (including in parallel — see "Parallelizable work units" at
 the end) without re-deriving this context. Original plan-mode file:

@@ -40,6 +40,9 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
                         status = format!("{status} ({w})");
                     }
                     window.set_recorder_status_text(status.into());
+                    // The Recordings tab reads the settings to show the new folder.
+                    drop(app_state);
+                    window.invoke_recordings_refresh();
                 }
                 Err(e) => window.set_recorder_status_text(format!("Save failed: {e}").into()),
             }
@@ -69,6 +72,7 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
                 warning
             };
 
+            window.invoke_recordings_refresh();
             start_recording(&window, warning);
         });
     }

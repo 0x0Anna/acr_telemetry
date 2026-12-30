@@ -27,11 +27,12 @@ For setup work and analysis of the recordings, see [shakedown-engineer](https://
 | Path | Contents |
 |------|----------|
 | **src/** | Rust source of the CLI tools |
-| **crates/acr-launcher/** | `acr_launcher`: Slint GUI wrapping the CLI tools (Status/Record/Recordings/Export/Track Match/Plot Recording/Grip Estimator/Telemetry Bridge/Analysis Export/Setups/Hotkeys tabs) – optional, the CLI tools work standalone without it |
+| **crates/acr-launcher/** | `acr_launcher`: Slint GUI wrapping the CLI tools (Status/Record/Recordings/Export/Track Match/Plot Recording/Grip Estimator/Telemetry Bridge/Analysis Export/Setups/Hotkeys tabs) – optional, the CLI tools work standalone without it; see [docs/LAUNCHER.md](docs/LAUNCHER.md) |
 | **crates/acr-timing\*/**, **crates/acr-pacenote/** | Sector timing, track matching and pacenotes |
 | **timing/**, **reference_tracks/** | Sector gates and reference tracks |
 | **config-examples/** | Example TOML configs: `acr_recorder.toml`, `acr_telemetry_bridge.toml`, `telemetry_color.toml` – copy to CWD or `bin/` as needed. |
 | **batch/** | Helper scripts: `acr_stop.bat`, `acr_marker_good.bat`, `acr_marker_bad.bat`, `acr_note_aborted.bat` – write into the notes directory and/or signal stop. |
+| **acr-voicenote/** | Voice notes to text; built on its own, see its [README](acr-voicenote/README.md) |
 | **acr_receiver/** | Web dashboard for live telemetry on phone/second device |
 | **vendor/** | acc_shared_memory_rs (ACC shared memory) |
 | **grafana/** | Grafana dashboards and setup guides |
@@ -95,12 +96,14 @@ This folder `%APPDATA%\acr_telemetry` will serve as the location for temporary n
 
 
 ## Documentation
+- **[docs/LAUNCHER.md](docs/LAUNCHER.md)** – acr_launcher: tabs, hotkeys and settings files.
 - **[docs/MOTEC.md](docs/MOTEC.md)** – MoTeC `.ld` export (live and post-export).
 - **[docs/MOTEC_PROFILES.md](docs/MOTEC_PROFILES.md)** – TOML profiles: channel names for your MoTeC i2 workspace.
 - **[docs/EXPORT.md](docs/EXPORT.md)** – acr_export: options, batch mode, CSV vs SQLite, sidecars.
 - **[docs/STATUS_JSON.md](docs/STATUS_JSON.md)** – `--status-json`: machine-readable state of the recorder, bridge, track match and analysis server.
 - **[docs/RECORDER.md](docs/RECORDER.md)** – acr_recorder: configuration, ring mode, sampling.
 - **[docs/RTSS_OVERLAY.md](docs/RTSS_OVERLAY.md)**, **[docs/TIMING_SUBSECTORS.md](docs/TIMING_SUBSECTORS.md)** – Track matching, sector timing and the RTSS overlay.
+- **[docs/TIMING_OPERATING_MODES.md](docs/TIMING_OPERATING_MODES.md)** – How timing and the overlay should behave in each mode (German).
 - **[docs/FIELDS.md](docs/FIELDS.md)** – Available telemetry fields (data variables) with short descriptions.
 - **[docs/GRAPHICS_STATICS_FIELDS.md](docs/GRAPHICS_STATICS_FIELDS.md)** – Graphics/statics/physics SQLite columns vs `GraphicsRecord` / `StaticsRecord` / `PhysicsRecord`, migrations, and ACC-only field notes.
 - **[docs/BRIDGE.md](docs/BRIDGE.md)** – Bridge web dashboard readme.
@@ -108,6 +111,7 @@ This folder `%APPDATA%\acr_telemetry` will serve as the location for temporary n
 - **[grafana/ANNOTATIONS.md](grafana/ANNOTATIONS.md)** – Using recording markers as Grafana annotations.
 - **[grafana/ANALYSIS_RANGES.md](grafana/ANALYSIS_RANGES.md)** – Analysis segments from Grafana annotations (`acr_analysis_export`).
 - **[vendor/acc_shared_memory_rs/](vendor/acc_shared_memory_rs/)** – ACC shared memory library.
+- **[docs/BACKLOG.md](docs/BACKLOG.md)** – Open work and known gaps.
 
 ## License
 

@@ -147,6 +147,7 @@ dependencies = [
  "fontique",
  "gilrs",
  "global-hotkey",
+ "i-slint-backend-testing",
  "rfd",
  "serde",
  "slint",
