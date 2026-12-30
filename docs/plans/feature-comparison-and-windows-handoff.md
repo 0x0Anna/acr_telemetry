@@ -129,8 +129,8 @@ numbers are as of 2026-12-29; the names are there in case they move. `L/` is
 | `src/export/distance.rs:26` | `distance_traveled` is filled, and graphics samples follow the recorder's 16 ms rule | Export a full stage. Either the last column is `distance_traveled` and its end matches the stage length, or stderr says why not; report that reason |
 | `src/export/distance.rs:100` `check_positions` | `car_coordinates` and tyre contact points use the same axes | A "positions disagree" message on a normal stage means this is wrong |
 | `src/notes.rs:288` `update_notes_json` | Renaming over an existing file works while nothing holds it open | Edit label and notes twice; check that other keys in `.notes.json` stay |
-| `L/recordings.rs:254` `delete` | An open recording was written to in the last 10 s, or was started from this launcher | Try to delete while recording: refused. A recorder started by hand and idle in the menu for over 10 s is **not** detected |
-| `ui/app.slint` | Layout holds with Windows fonts and scaling | Smallest window size, 100 % and 150 % scaling, with the delete question open |
+| `L/recordings.rs` `delete`, `L/recordings_panel.rs` `recorder_in_the_way` | Nothing is deleted while `acr_recorder` runs, however it was started | Checked on 2026-12-30 with the game running: refused for a recorder started by hand and idle for over 10 s, and for one started from the launcher |
+| `ui/app.slint` | Layout holds with Windows fonts and scaling | Recordings tab checked on 2026-12-30: smallest window size, 100 % and 150 % scaling (set in Slint), with the delete question open. Still open: the other tabs |
 
 Not built here, on purpose: starting the game directly into a stage, writing setups,
 stage previews, and any search for game files beyond the one path above.

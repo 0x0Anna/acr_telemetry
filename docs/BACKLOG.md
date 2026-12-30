@@ -22,5 +22,5 @@
 
 ## Upkeep
 
-- CI runs only tests. `cargo fmt --check` would change 101 files, and clippy reports warnings in most crates but no errors, so both need a cleanup before CI can require them.
+- CI runs only tests. `cargo fmt --check` would change over 100 files, and clippy reports warnings in most crates but no errors, so both need a cleanup before CI can require them.
 - There is no Dependabot configuration, so dependencies fall behind shakedown-engineer's. The same versions in both repos also let them share compiled dependencies locally.
