@@ -10,20 +10,21 @@
 ## Feature comparison
 
 Taken from the two projects' user documentation, not from running them.
-"Library" means done on the `feature-complete-*` branches but without a screen yet.
+"Library" means done but without a screen yet. The "Our apps" column was brought up
+to date on 2026-12-30; open work is in [BACKLOG.md](../BACKLOG.md).
 
 | Feature | ACR Launcher | CM-ACR | Our apps |
 |---|---|---|---|
 | Telemetry recording and export | – | – | Yes |
 | Lap/run graphs, overlays, math channels | – | – | Yes |
-| Damper, brake, ABS/TC, balance analysis | – | – | Library |
-| Track map from telemetry, corner list | – | – | Library, GeoJSON tool |
+| Damper, brake, ABS/TC, balance analysis | – | – | Yes |
+| Track map from telemetry, corner list | – | – | Map: yes, and a GeoJSON tool; corners: library |
 | Run-to-run time delta and sectors | – | – | Library, `compare_runs` tool |
 | Live timing, overlay, phone dashboard | – | – | Yes |
 | Recordings library | – | – | Yes (launcher) |
 | View saved setups | Yes | Yes | Yes (both apps) |
 | Compare two setups | Not documented | Decoded values only | Yes |
-| Edit setups and write them to the save | Yes | Brake bias only | No |
+| Edit setups and write them to the save | Yes | Brake bias only | Changes the assistant recommends; no free editing |
 | Import/export single setups | Yes | Yes | No |
 | Setup notes, tags, favourites | Tags, favourites | Notebook, favourites | Notes: library; no tags or favourites |
 | Setup revisions linked to runs and driver feedback | Not documented | Notebook with times and comments | Library |
@@ -52,8 +53,8 @@ In priority order:
 
 Excluded: mod, stage and livery management, quick launch, medals.
 
-Writing setups into the game's save is not started. It would complete the
-workflow, but needs proven reading of several real saves first.
+Writing setups into the game's save was open then. shakedown-engineer has done it since,
+for changes its assistant recommends, and the game loads them.
 
 ## Stage previews: technique
 
@@ -106,7 +107,10 @@ Nothing below can be checked on the Linux machine.
 
 ### `acr_telemetry`: untested on Windows
 
-None of this repo's Windows code was compiled or run while it was changed. Line
+None of this repo's Windows code was compiled or run while it was changed. Since then,
+Windows CI passes, the launcher opens in debug and release builds, controller buttons and a
+keyboard shortcut start a recording with the game in full screen, and real recordings were
+exported to CSV and `.ld` (see #8). Rows not covered by that are still open. Line
 numbers are as of 2026-12-29; the names are there in case they move. `L/` is
 `crates/acr-launcher/src/`.
 
@@ -128,5 +132,5 @@ numbers are as of 2026-12-29; the names are there in case they move. `L/` is
 | `L/recordings.rs:254` `delete` | An open recording was written to in the last 10 s, or was started from this launcher | Try to delete while recording: refused. A recorder started by hand and idle in the menu for over 10 s is **not** detected |
 | `ui/app.slint` | Layout holds with Windows fonts and scaling | Smallest window size, 100 % and 150 % scaling, with the delete question open |
 
-Not built, on purpose: starting the game directly into a stage, writing setups,
+Not built here, on purpose: starting the game directly into a stage, writing setups,
 stage previews, and any search for game files beyond the one path above.

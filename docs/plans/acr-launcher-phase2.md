@@ -1,5 +1,7 @@
 # acr-launcher — Phase 2: MoTeC channel coverage, hotkey/HID bindings, Track Match tab
 
+> Record of finished work. What is still open is in [BACKLOG.md](../BACKLOG.md).
+
 ## Context
 
 The v1 launcher (Status/Record/Export tabs, `crates/acr-launcher`) is done and merged
