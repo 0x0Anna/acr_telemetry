@@ -1,5 +1,7 @@
 //! Export rkyv recordings to CSV, LD, or SQLite.
 
+pub mod distance;
+pub mod meta;
 pub mod motec_csv;
 pub mod motec_ld;
 pub mod motec_profile;

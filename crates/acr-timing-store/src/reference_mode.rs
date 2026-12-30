@@ -12,10 +12,17 @@ pub enum ReferenceTimeMode {
 }
 
 impl ReferenceTimeMode {
+    /// Case and separators don't matter: `best_subsector`, `best-subsector`
+    /// and `BestSubsector` are the same mode. Anything unknown is the default.
     pub fn parse(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "best_stage" | "stage" | "gesamt" | "total" => Self::BestStage,
-            "best_subsector" | "subsector" | "sub" | "gate" => Self::BestSubsector,
+        let key: String = s
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match key.as_str() {
+            "beststage" | "stage" | "gesamt" | "total" => Self::BestStage,
+            "bestsubsector" | "subsector" | "sub" | "gate" => Self::BestSubsector,
             _ => Self::BestSector,
         }
     }

@@ -22,6 +22,7 @@ use std::rc::Rc;
 use slint::ComponentHandle;
 
 use crate::process;
+use crate::status_pill::{StatusTracker, Update};
 use crate::{AppState, AppWindow};
 
 pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
@@ -72,7 +73,7 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
             let Some(window) = window_weak.upgrade() else { return };
             let addr = window.get_telemetry_bridge_http_addr().to_string();
             let url = dashboard_url(&addr);
-            let _ = std::process::Command::new("explorer").arg(url).spawn();
+            process::open_external(&url);
         });
     }
 
@@ -149,10 +150,7 @@ fn write_bridge_config(window: &AppWindow, rate_hz: u64) -> std::io::Result<Path
     let temperature_unit = window.get_telemetry_bridge_temp_unit().to_string();
 
     let path = config_file_path();
-    let mut doc = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-        .unwrap_or_default();
+    let mut doc = crate::launcher_config::load_document(&path)?;
 
     doc["rate_hz"] = toml_edit::value(rate_hz as i64);
     match udp_target {
@@ -164,7 +162,7 @@ fn write_bridge_config(window: &AppWindow, rate_hz: u64) -> std::io::Result<Path
     doc["http_addr"] = toml_edit::value(http_addr);
     doc["temperature_unit"] = toml_edit::value(temperature_unit);
 
-    std::fs::write(&path, doc.to_string())?;
+    crate::launcher_config::replace_file(&path, &doc.to_string())?;
     Ok(path)
 }
 
@@ -206,7 +204,7 @@ fn start(window: &AppWindow) {
 
     let binary_path = process::resolve_binary("acr_telemetry_bridge.exe");
 
-    let child = match process::spawn_hidden(&binary_path, &[]) {
+    let child = match process::spawn_hidden(&binary_path, &[acr_recorder::status::FLAG]) {
         Ok(child) => child,
         Err(e) => {
             window.set_telemetry_bridge_status_text(
@@ -224,20 +222,13 @@ fn start(window: &AppWindow) {
 
     let window_weak = window.as_weak();
     std::thread::spawn(move || {
-        // Substring-match the exact `eprintln!` lines
-        // `src/bin/acr_telemetry_bridge.rs` prints ("Bridge running at"
-        // once the read loop starts, "failed to bind" on a non-fatal HTTP
-        // bind failure — the UDP/state loop keeps going even then, so this
-        // doesn't flip the pill to stopped, only surfaces the error in the
-        // log — and this panel's own "Stop file detected" from the backend
-        // fix) for the status pill, and always append the line to the raw log.
-        let result = process::wait_for_output(child, |_is_stderr, line| {
+        let mut tracker = StatusTracker::new(legacy_status);
+        let result = process::wait_for_output(child, |is_stderr, line| {
             let window_weak = window_weak.clone();
-            let line = line.to_string();
+            let update = tracker.observe(is_stderr, line);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = window_weak.upgrade() {
-                    update_status_pill(&window, &line);
-                    append_log(&window, &line);
+                    apply_status(&window, update);
                 }
             });
         });
@@ -257,13 +248,29 @@ fn start(window: &AppWindow) {
     });
 }
 
-fn update_status_pill(window: &AppWindow, line: &str) {
+/// Pill text from the human-readable output, for tools without `--status-json`.
+fn legacy_status(line: &str) -> Option<Update> {
     if line.contains("Bridge running at") {
-        window.set_telemetry_bridge_status_pill("Running".into());
+        Update::pill("Running")
     } else if line.contains("failed to bind") {
-        window.set_telemetry_bridge_status_text(line.to_string().into());
+        // Not fatal: UDP and state updates go on.
+        Update::problem(line)
     } else if line.contains("Stop file detected") {
-        window.set_telemetry_bridge_status_pill("Stopping…".into());
+        Update::pill("Stopping…")
+    } else {
+        None
+    }
+}
+
+fn apply_status(window: &AppWindow, update: Update) {
+    if let Some(pill) = update.pill {
+        window.set_telemetry_bridge_status_pill(pill.into());
+    }
+    if let Some(problem) = update.problem {
+        window.set_telemetry_bridge_status_text(problem.into());
+    }
+    if let Some(line) = update.log {
+        append_log(window, &line);
     }
 }
 

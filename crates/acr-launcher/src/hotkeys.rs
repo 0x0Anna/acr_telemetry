@@ -44,8 +44,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
+#[cfg(windows)]
 use gilrs::{Button, Event, EventType, Gilrs};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -53,6 +53,33 @@ use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Weak};
 
 use crate::{AppState, AppWindow};
+
+/// `gilrs::Button`, which only the Windows build has: a config file with
+/// controller bindings reads the same everywhere.
+#[cfg(not(windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Button {
+    South,
+    East,
+    North,
+    West,
+    C,
+    Z,
+    LeftTrigger,
+    LeftTrigger2,
+    RightTrigger,
+    RightTrigger2,
+    Select,
+    Start,
+    Mode,
+    LeftThumb,
+    RightThumb,
+    DPadUp,
+    DPadDown,
+    DPadLeft,
+    DPadRight,
+    Unknown,
+}
 
 /// A bindable toggle action. Adding a new one means: a variant here, a
 /// `label`/`config_key` string, and `is_running`/`toggle` implementations
@@ -249,6 +276,12 @@ pub(crate) fn init(window: &AppWindow, _state: Rc<RefCell<AppState>>) {
                 let Some(window) = window_weak.upgrade() else {
                     return;
                 };
+                if cfg!(not(windows)) {
+                    window.set_hotkeys_listening_text(
+                        "Controller buttons work on Windows only.".into(),
+                    );
+                    return;
+                }
                 *listening.lock().unwrap() = Some(target);
                 window.set_hotkeys_listening_text(
                     format!("Listening… press a controller button to bind \"{}\".", target.label())
@@ -314,6 +347,7 @@ pub(crate) fn init(window: &AppWindow, _state: Rc<RefCell<AppState>>) {
     if manager.is_some() {
         spawn_hotkey_listener(window.as_weak(), key_bindings);
     }
+    #[cfg(windows)]
     spawn_gilrs_poll(window.as_weak(), listening, button_bindings);
 }
 
@@ -547,6 +581,7 @@ fn spawn_hotkey_listener(
 /// `Gilrs::new()` can fail in a headless/sandboxed environment with no
 /// input devices/backends available — logged and the thread exits rather
 /// than panicking, leaving controller support simply inactive.
+#[cfg(windows)]
 fn spawn_gilrs_poll(
     window_weak: Weak<AppWindow>,
     listening: Arc<Mutex<Option<Target>>>,
@@ -605,7 +640,7 @@ fn spawn_gilrs_poll(
                     });
                 }
             }
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     });
 }

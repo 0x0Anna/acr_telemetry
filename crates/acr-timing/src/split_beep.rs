@@ -9,11 +9,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::OnceLock;
 use std::thread;
+#[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
 use hound::{SampleFormat, WavReader};
+#[cfg(windows)]
 use rodio::buffer::SamplesBuffer;
+#[cfg(windows)]
 use rodio::source::SineWave;
+#[cfg(windows)]
 use rodio::{OutputStream, Sink, Source};
 use serde::Deserialize;
 
@@ -98,6 +103,7 @@ impl Default for SplitBeepConfig {
     }
 }
 
+#[cfg(windows)]
 fn clamp_volume(v: f32) -> f32 {
     v.clamp(0.0, 2.0)
 }
@@ -129,6 +135,7 @@ pub fn wav_path_for_tier(cfg: &SplitBeepConfig, is_faster: bool, beep_count: u32
         .filter(|p| p.is_file())
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn sine_beep_count(delta: f64) -> u32 {
     let abs_ms = (delta.abs() * 1000.0) as i64;
     if abs_ms <= 250 {
@@ -140,6 +147,7 @@ fn sine_beep_count(delta: f64) -> u32 {
     }
 }
 
+#[cfg(windows)]
 fn play_sine(
     hz: f32,
     duration_ms: u64,
@@ -154,6 +162,7 @@ fn play_sine(
 }
 
 /// Decode via `hound` (24-bit PCM etc.); rodio's built-in WAV decoder often plays those silently.
+#[cfg(windows)]
 fn play_wav(
     path: &Path,
     gain: f32,
@@ -215,6 +224,7 @@ pub fn log_wav_paths(label: &str, cfg: &SplitBeepConfig) {
     }
 }
 
+#[cfg(windows)]
 fn play_sine_pulse(
     is_faster: bool,
     cfg: &SplitBeepConfig,
@@ -229,6 +239,7 @@ fn play_sine_pulse(
     play_sine(hz, ms, gain, handle)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct BeepJob {
     delta: f64,
     cfg: SplitBeepConfig,
@@ -248,6 +259,7 @@ fn beep_player() -> &'static SplitBeepPlayer {
     })
 }
 
+#[cfg(windows)]
 fn split_beep_worker(rx: mpsc::Receiver<BeepJob>) {
     let Ok((_stream, handle)) = OutputStream::try_default() else {
         eprintln!("split audio: no audio output device");
@@ -258,6 +270,12 @@ fn split_beep_worker(rx: mpsc::Receiver<BeepJob>) {
     }
 }
 
+#[cfg(not(windows))]
+fn split_beep_worker(_rx: mpsc::Receiver<BeepJob>) {
+    eprintln!("split audio: sound plays on Windows only");
+}
+
+#[cfg(windows)]
 fn play_split_feedback_on_handle(
     delta: f64,
     cfg: &SplitBeepConfig,

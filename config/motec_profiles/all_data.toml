@@ -73,6 +73,11 @@ unit = "g"
 source = "g_force_y"
 
 [[channels]]
+name = "g_force_z"
+unit = "g"
+source = "g_force_z"
+
+[[channels]]
 name = "g_force_total"
 unit = "g"
 source = "g_force_total"
@@ -342,6 +347,12 @@ graphics = true
 name = "graphics_pos_z"
 unit = "m"
 source = "graphics_pos_z"
+graphics = true
+
+[[channels]]
+name = "distance_traveled"
+unit = "m"
+source = "distance_traveled"
 graphics = true
 
 [[channels]]

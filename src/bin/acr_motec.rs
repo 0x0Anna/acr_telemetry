@@ -17,12 +17,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    acr_recorder::motec_live::run(
+    acr_recorder::status::init("acr_motec", &args);
+    acr_recorder::status::finish(acr_recorder::motec_live::run(
         acr_recorder::motec_live::Options {
             out_dir: acr_recorder::motec_live::parse_out_dir(&args),
         },
         &RUNNING,
-    )
+    ))
 }
 
 fn print_help() {
@@ -44,6 +45,7 @@ fn print_help() {
     println!("    --out <dir>      Output directory for the LD file");
     println!("                     Default: raw_output_dir from acr_motec.toml / acr_recorder.toml");
     println!("    --out=<dir>      Same as --out <dir>");
+    println!("    --status-json    Print state changes as JSON lines on stdout");
     println!("    --help, -h       Show this help message and exit");
     println!();
     println!("OUTPUT:");

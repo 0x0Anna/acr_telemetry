@@ -18,12 +18,13 @@ serde_json = "1.0"
 chrono = "0.4"
 toml = "0.8"
 shapefile = "0.8.0"
-rodio = { version = "0.19", default-features = false, features = ["wav"] }
-hound = "3.5"
 dirs = "5.0"
 ctrlc = "3.4"
 
 [target.'cfg(windows)'.dependencies]
+# Sound is Windows-only, like the game: on Linux it would need the ALSA headers.
+rodio = { version = "0.19", default-features = false, features = ["wav"] }
+hound = "3.5"
 winapi = { version = "0.3", features = [
     "handleapi",
     "memoryapi",
@@ -32,3 +33,6 @@ winapi = { version = "0.3", features = [
     "errhandlingapi",
     "winuser",
 ] }
+
+[dev-dependencies]
+hound = "3.5"

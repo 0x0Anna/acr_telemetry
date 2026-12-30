@@ -17,6 +17,7 @@ use std::rc::Rc;
 use slint::ComponentHandle;
 
 use crate::process;
+use crate::status_pill::{StatusTracker, Update};
 use crate::{AppState, AppWindow};
 
 pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
@@ -163,60 +164,69 @@ fn config_file_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("acr_recorder.toml"))
 }
 
-/// Write only the fields the Record tab actually edits
-/// (`[recorder]`'s `raw_output_dir`/`notes_dir`/`record_graphics`/
-/// `ring_mode`/`ring_slots`/`ring_prefix` and `[export.motec]`'s
-/// `profile`) into the on-disk `acr_recorder.toml` via `toml_edit`,
-/// rather than round-tripping the whole `Config` through
-/// `toml::to_string_pretty`. Every other key/table/comment already in the
-/// file — including sections this GUI doesn't expose, like distance-reset
-/// tuning — passes through untouched, closing the comment/formatting-loss
-/// trade-off the v1 plan flagged as a known limitation.
+/// Write only the fields the Record and Export tabs edit into the on-disk
+/// `acr_recorder.toml` via `toml_edit`, rather than round-tripping the whole
+/// `Config` through `toml::to_string_pretty`. Every other key/table/comment
+/// already in the file (like distance-reset tuning) passes through untouched.
 pub(crate) fn save_config(cfg: &acr_recorder::config::Config) -> std::io::Result<PathBuf> {
     let path = config_file_path();
-    let mut doc = load_document(&path);
+    let mut doc = crate::launcher_config::load_document(&path)?;
+    // With a value of the wrong type the tools fall back to defaults, and so did
+    // the form; saving would replace the user's settings with those.
+    check_settings(&doc.to_string()).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} has an error and was not changed: {e}", path.display()),
+        )
+    })?;
+    patch_document(&mut doc, cfg).map_err(|table| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("[{table}] in {} is not a table", path.display()),
+        )
+    })?;
+    crate::launcher_config::replace_file(&path, &doc.to_string())?;
+    Ok(path)
+}
 
-    let recorder = doc["recorder"]
-        .or_insert(toml_edit::table())
-        .as_table_mut()
-        .expect("recorder section must be a table");
-    recorder["raw_output_dir"] = toml_edit::value(cfg.recorder.raw_output_dir.clone());
+fn check_settings(text: &str) -> Result<(), String> {
+    toml::from_str::<acr_recorder::config::Config>(text)
+        .map(|_| ())
+        .map_err(|e| e.message().to_string())
+}
+
+/// The error is the name of a key that should be a table and isn't.
+fn patch_document(
+    doc: &mut toml_edit::DocumentMut,
+    cfg: &acr_recorder::config::Config,
+) -> Result<(), &'static str> {
+    use toml_edit::{table, value};
+
+    let recorder = doc["recorder"].or_insert(table()).as_table_like_mut().ok_or("recorder")?;
+    recorder.insert("raw_output_dir", value(cfg.recorder.raw_output_dir.clone()));
     match &cfg.recorder.notes_dir {
-        Some(dir) => recorder["notes_dir"] = toml_edit::value(dir.clone()),
+        Some(dir) => {
+            recorder.insert("notes_dir", value(dir.clone()));
+        }
         None => {
             recorder.remove("notes_dir");
         }
     }
-    recorder["record_graphics"] = toml_edit::value(cfg.recorder.record_graphics);
-    recorder["ring_mode"] = toml_edit::value(cfg.recorder.ring_mode);
-    recorder["ring_slots"] = toml_edit::value(cfg.recorder.ring_slots as i64);
-    recorder["ring_prefix"] = toml_edit::value(cfg.recorder.ring_prefix.clone());
+    recorder.insert("record_graphics", value(cfg.recorder.record_graphics));
+    recorder.insert("ring_mode", value(cfg.recorder.ring_mode));
+    recorder.insert("ring_slots", value(cfg.recorder.ring_slots as i64));
+    recorder.insert("ring_prefix", value(cfg.recorder.ring_prefix.clone()));
 
-    let export = doc["export"]
-        .or_insert(toml_edit::table())
-        .as_table_mut()
-        .expect("export section must be a table");
-    let motec = export["motec"]
-        .or_insert(toml_edit::table())
-        .as_table_mut()
-        .expect("export.motec section must be a table");
-    motec["profile"] = toml_edit::value(cfg.export.motec.profile.clone());
-
-    std::fs::write(&path, doc.to_string())?;
-    Ok(path)
-}
-
-/// Parse the existing `acr_recorder.toml` (if any) into an editable
-/// `toml_edit` document so [`save_config`] can patch specific keys in
-/// place. Falls back to a fresh, empty document if the file doesn't exist
-/// yet or fails to parse (e.g. was hand-corrupted) — `save_config` then
-/// writes only the keys it knows about, and `load_config` fills in
-/// everything else from `Config`'s `#[serde(default)]`s on next read.
-fn load_document(path: &std::path::Path) -> toml_edit::DocumentMut {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok())
-        .unwrap_or_default()
+    let export = doc["export"].or_insert(table()).as_table_like_mut().ok_or("export")?;
+    export.insert("sqlite_db_path", value(cfg.export.sqlite_db_path.clone()));
+    export.insert("output_dir", value(cfg.export.output_dir.clone()));
+    let motec = export
+        .entry("motec")
+        .or_insert(table())
+        .as_table_like_mut()
+        .ok_or("export.motec")?;
+    motec.insert("profile", value(cfg.export.motec.profile.clone()));
+    Ok(())
 }
 
 /// Spawn the chosen binary (`acr_motec.exe` if "Record directly to
@@ -234,7 +244,7 @@ fn start_recording(window: &AppWindow, config_warning: Option<String>) {
     };
     let binary_path = process::resolve_binary(binary_name);
 
-    let child = match process::spawn_hidden(&binary_path, &[]) {
+    let child = match process::spawn_hidden(&binary_path, &[acr_recorder::status::FLAG]) {
         Ok(child) => child,
         Err(e) => {
             window.set_recorder_status_text(
@@ -255,13 +265,13 @@ fn start_recording(window: &AppWindow, config_warning: Option<String>) {
 
     let window_weak = window.as_weak();
     std::thread::spawn(move || {
-        let result = process::wait_for_output(child, |_is_stderr, line| {
+        let mut tracker = StatusTracker::new(legacy_status);
+        let result = process::wait_for_output(child, |is_stderr, line| {
             let window_weak = window_weak.clone();
-            let line = line.to_string();
+            let update = tracker.observe(is_stderr, line);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = window_weak.upgrade() {
-                    update_status_pill(&window, &line);
-                    append_log(&window, &line);
+                    apply_status(&window, update);
                 }
             });
         });
@@ -278,23 +288,75 @@ fn start_recording(window: &AppWindow, config_warning: Option<String>) {
                 if window.get_recorder_status_pill() != "Stopped" {
                     window.set_recorder_status_pill("Stopped".into());
                 }
+                window.invoke_recordings_refresh();
             }
         });
     });
 }
 
-fn update_status_pill(window: &AppWindow, line: &str) {
+/// Pill text from the human-readable output, for tools without `--status-json`.
+fn legacy_status(line: &str) -> Option<Update> {
     if line.contains("Waiting for ACC shared memory") {
-        window.set_recorder_status_pill("Waiting for ACC/AC Rally…".into());
+        Update::pill("Waiting for ACC/AC Rally…")
     } else if line.contains("Connected to ACC shared memory") {
-        window.set_recorder_status_pill("Connected".into());
+        Update::pill("Connected")
     } else if line.contains("Recording to:") {
-        window.set_recorder_status_pill("Recording".into());
+        Update::pill("Recording")
     } else if line.contains("Done. Recorded") {
-        window.set_recorder_status_pill("Stopped".into());
+        Update::pill("Stopped")
+    } else {
+        None
+    }
+}
+
+fn apply_status(window: &AppWindow, update: Update) {
+    if let Some(pill) = update.pill {
+        window.set_recorder_status_pill(pill.into());
+    }
+    if let Some(problem) = update.problem {
+        window.set_recorder_status_text(problem.into());
+    }
+    if let Some(line) = update.log {
+        append_log(window, &line);
     }
 }
 
 fn append_log(window: &AppWindow, line: &str) {
     crate::append_line!(window, get_recorder_log_text, set_recorder_log_text, line);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_of_the_wrong_type_are_refused() {
+        assert!(check_settings("").is_ok());
+        assert!(check_settings("[recorder]\nraw_output_dir = \"D:/runs\"\n").is_ok());
+        let typo = "[recorder]\nraw_output_dir = \"D:/runs\"\nring_slots = \"8\"\n";
+        assert!(check_settings(typo).is_err());
+    }
+
+    #[test]
+    fn saving_changes_the_edited_keys_and_keeps_the_rest() {
+        let mut doc: toml_edit::DocumentMut = "# mine\n[recorder]\nring_slots = 3 # few\nother = 1\n[export]\nextra = \"x\"\n"
+            .parse()
+            .unwrap();
+        let mut cfg = acr_recorder::config::Config::default();
+        cfg.export.sqlite_db_path = "my.db".into();
+        cfg.export.output_dir = "out".into();
+        patch_document(&mut doc, &cfg).unwrap();
+        let text = doc.to_string();
+        assert!(text.contains("# mine") && text.contains("other = 1") && text.contains("extra = \"x\""));
+        let read: acr_recorder::config::Config = toml::from_str(&text).unwrap();
+        assert_eq!(read.export.sqlite_db_path, "my.db");
+        assert_eq!(read.export.output_dir, "out");
+        assert_eq!(read.recorder.ring_slots, cfg.recorder.ring_slots);
+    }
+
+    #[test]
+    fn a_key_in_place_of_a_table_is_an_error_not_a_panic() {
+        let mut doc: toml_edit::DocumentMut = "export = 5\n".parse().unwrap();
+        assert_eq!(patch_document(&mut doc, &Default::default()), Err("export"));
+    }
 }

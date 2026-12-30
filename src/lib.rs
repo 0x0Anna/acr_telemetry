@@ -11,6 +11,7 @@ pub mod record;
 pub mod recorder;
 pub mod motec_live;
 pub mod recording_position;
+pub mod status;
 pub mod track_match_app;
 pub mod utc_time;
 
@@ -22,3 +23,6 @@ pub use acr_timing::{
 pub use acr_pacenote::{
     self, pacenote_ambiguous_overlay, pacenote_course, pacenote_voice, win_picker_input,
 };
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_dir;

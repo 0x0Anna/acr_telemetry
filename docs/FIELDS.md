@@ -12,7 +12,7 @@ The `/config` API also returns this list as `available_fields`.
 
 ## Global Fields
 
-Fields which are known to be filled with useful data in AC Rally 0.2 are marked with *. Dubious fields are labelled *?, reason for doubt given after name and description.
+Fields which are known to be filled with useful data in AC Rally 0.2 are marked with *. Checked again on game version 0.7: `tc`, damage, tyre wear, per-zone tyre temperatures, ride height and `abs_in_action` are still always zero. Dubious fields are labelled *?, reason for doubt given after name and description.
 Please note that all coordinates use "Y-UP" formatting. For car-referenced data x: lateral (left-right) axis, y: height (up-down) axis, z: longitudinal (front-back) axis.
 All Temperatures are given as Kelvin by the game, any reference to °C is a later conversion.
 
@@ -40,8 +40,8 @@ All Temperatures are given as Kelvin by the game, any reference to °C is a late
 | `water_temp` | *Water/coolant temperature (K→°C) | yes | ~96 … 351 K (up to ~78°C); starting out impossibly low |
 | `road_temp` | *Track surface temperature (K→°C) | no | constant 304 K (31°C) |
 | `air_temp` | *Air temperature | yes | ~269 … 297 K (~−4 … 24°C) - matching in-game weather forecast |
-| `tc` | *Traction control (0=off, 1=on) | no | 1 when active |
-| `abs` | *ABS (level) | no | 1 when active |
+| `tc` | Traction control | no | 1 when active in early versions; always 0 in 0.7 |
+| `abs` | *ABS (0/1 flag) | yes | 1 when active |
 | `brake_bias` | *Brake bias (front) | yes | 0.5 … ~0.67 |
 | `turbo_boost` | Turbo boost (bar) | no | constant (no data) |
 | `pit_limiter_on` | Pit limiter active | no | constant (no data) |

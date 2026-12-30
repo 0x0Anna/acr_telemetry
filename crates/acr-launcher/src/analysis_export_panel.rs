@@ -40,6 +40,7 @@ use std::rc::Rc;
 use slint::{ComponentHandle, Weak};
 
 use crate::process;
+use crate::status_pill::{StatusTracker, Update};
 use crate::{AppState, AppWindow};
 
 pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
@@ -199,6 +200,7 @@ fn serve_args(window: &AppWindow) -> Option<(Vec<String>, u16)> {
         args.push(analysis_db);
     }
 
+    args.push(acr_recorder::status::FLAG.to_string());
     Some((args, port))
 }
 
@@ -230,13 +232,13 @@ fn serve_start(window: &AppWindow) {
 
     let window_weak = window.as_weak();
     std::thread::spawn(move || {
-        let result = process::wait_for_output(child, |_is_stderr, line| {
+        let mut tracker = StatusTracker::new(legacy_status);
+        let result = process::wait_for_output(child, |is_stderr, line| {
             let window_weak = window_weak.clone();
-            let line = line.to_string();
+            let update = tracker.observe(is_stderr, line);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = window_weak.upgrade() {
-                    update_serve_status_pill(&window, &line);
-                    append_serve_log(&window, &line);
+                    apply_status(&window, update);
                 }
             });
         });
@@ -256,11 +258,24 @@ fn serve_start(window: &AppWindow) {
     });
 }
 
-fn update_serve_status_pill(window: &AppWindow, line: &str) {
+/// Pill text from the human-readable output, for tools without `--status-json`.
+fn legacy_status(line: &str) -> Option<Update> {
     if line.contains("acr_analysis_export on http://") {
-        window.set_analysis_export_serve_status_pill("Running".into());
+        Update::pill("Running")
     } else if line.contains("Stop file detected") {
-        window.set_analysis_export_serve_status_pill("Stopping…".into());
+        Update::pill("Stopping…")
+    } else {
+        None
+    }
+}
+
+/// Problems have no line of their own here; they are in the log.
+fn apply_status(window: &AppWindow, update: Update) {
+    if let Some(pill) = update.pill {
+        window.set_analysis_export_serve_status_pill(pill.into());
+    }
+    if let Some(line) = update.log {
+        append_serve_log(window, &line);
     }
 }
 

@@ -6,7 +6,7 @@
 //! ACC provides temperatures in Kelvin. Use config or --unit to choose °C or °F.
 //!
 //! Config: acr_telemetry_bridge.toml (CWD or ~/.config/acr_recorder/)
-//! CLI options override config.
+//! CLI options override config. `--status-json` prints state changes as JSON lines on stdout.
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
@@ -20,6 +20,7 @@ use acc_shared_memory_rs::maps::PhysicsMap;
 use acc_shared_memory_rs::ACCSharedMemory;
 use acr_recorder::color_config;
 use acr_recorder::config;
+use acr_recorder::status::{self, State};
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
 use tiny_http::{Response, Server};
@@ -351,7 +352,9 @@ fn run_http_server(
     let server = match Server::http(addr) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("HTTP server failed to bind to {}: {}", addr, e);
+            let message = format!("HTTP server failed to bind to {addr}: {e}");
+            eprintln!("{message}");
+            status::emit(State::Warning, message, serde_json::json!({ "http": addr }));
             return;
         }
     };
@@ -410,11 +413,16 @@ pub fn stop_file_path() -> PathBuf {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    status::init("acr_telemetry_bridge", &args);
+    status::finish(run(&args))
+}
+
+fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     ctrlc::set_handler(|| RUNNING.store(false, Ordering::Relaxed))?;
 
     let bridge = config::load_bridge_config();
 
-    let args: Vec<String> = std::env::args().collect();
     let mut rate_hz = bridge.rate_hz;
     let mut udp_target = bridge.udp_target.clone();
     let mut http_addr = if bridge.http_addr.is_empty() {
@@ -486,6 +494,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         i += 1;
     }
+
+    status::emit(State::Starting, "", Value::Null);
 
     let interval = Duration::from_millis(1000 / rate_hz.max(1));
     let udp_socket = udp_target.as_ref().map(|t| {
@@ -577,6 +587,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "Bridge running at {} Hz, temperatures in {}. Ctrl+C to stop, or create {} to stop from the launcher.",
         rate_hz, unit_label, stop_path.display()
     );
+    status::emit(
+        State::Running,
+        "Bridge running",
+        serde_json::json!({
+            "rate_hz": rate_hz,
+            "http": http_addr,
+            "udp": udp_target,
+            "stop_file": stop_path.to_string_lossy(),
+        }),
+    );
 
     // Min/max tracking for dashboard slot fields (since bridge start)
     let slot_fields: Vec<String> = bridge
@@ -598,6 +618,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if stop_path.exists() {
                 let _ = std::fs::remove_file(&stop_path);
                 eprintln!("Stop file detected; shutting down...");
+                status::emit(State::Stopping, "", Value::Null);
                 RUNNING.store(false, Ordering::Relaxed);
                 continue;
             }

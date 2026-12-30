@@ -33,7 +33,7 @@ source = "g_force_x"
 [[channels]]
 name = "G Force Long"
 unit = "G"
-source = "g_force_y"
+source = "g_force_z"
 
 [[channels]]
 name = "Gear"

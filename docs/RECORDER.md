@@ -29,24 +29,28 @@ These rates are **not** user-configurable in the TOML; they follow the recorder 
 | **Physics** | **~333 Hz** | Matches the ACC/AC Rally physics map update rate. Each successful shared-memory read appends one physics sample. The `.rkyv` header stores `333` as the declared sample rate. |
 | **Graphics** | **~60 Hz** | When enabled, a graphics snapshot is taken at most about every **16 ms** while live data is present (time-based in the main loop), aligned with typical GraphicsMap cadence. The sidecar header stores `60` as the declared rate. |
 
-When the game is not providing data (e.g. menus), the loop backs off (longer sleeps after repeated empty reads) to reduce CPU use and input lag.
+The recorder can be started before the game: it waits for the shared memory. Samples are written only while the car is live. ACC reports this in its graphics status; AC Rally never fills that status, so there a sample counts as live when the car has fuel or revs. Menus and results screens are left out.
+
+When the game is not providing data, the loop backs off (longer sleeps after repeated empty reads) to reduce CPU use and input lag.
 
 **Progress output:** about every 5 seconds the recorder prints elapsed time, sample count, and an **effective Hz** (samples divided by elapsed wall time). That number should sit near **333** while you are on track with steady updates.
 
 ---
 
-## Command-line flags (graphics)
+## Command-line flags
 
 ```text
-acr_recorder [--graphics | --no-graphics]
+acr_recorder [--graphics | --no-graphics] [--motec] [--status-json]
 ```
 
 | Flag | Effect |
 |------|--------|
 | **`--no-graphics`** | **Disables** writing `*.graphics.rkyv`, regardless of `record_graphics` in config. Use this to save disk space or if you do not need distance/time-in-lap style channels from graphics. |
+| **`--motec`** | Writes a MoTeC `.ld` directly instead of `.rkyv`; see [MOTEC.md](MOTEC.md). |
+| **`--status-json`** | Prints state changes as JSON lines on stdout; see [STATUS_JSON.md](STATUS_JSON.md). |
 | **`--graphics`** | **Forces** graphics recording **on**, even if `record_graphics = false` in config. |
 
-If neither flag is passed, the value comes from **`record_graphics`** in **`[recorder]`** (default **`true`**).
+If neither graphics flag is passed, the value comes from **`record_graphics`** in **`[recorder]`** (default **`true`**).
 
 When graphics recording is on, stderr notes that GraphicsMap recording is enabled (~60 Hz, useful for Grafana / `distance_traveled`, etc.).
 
@@ -98,6 +102,7 @@ Which graphics/statics fields are populated depends on the game; see [GRAPHICS_S
 
 ## Related documentation
 
+- **[STATUS_JSON.md](STATUS_JSON.md)** – **`--status-json`**: state changes as JSON lines for other programs  
 - **[EXPORT.md](EXPORT.md)** – **acr_export**, SQLite vs CSV/LD, batch skip rules  
 - **[FIELDS.md](FIELDS.md)** – channel list for physics (and related data)  
 - **[MOTEC.md](MOTEC.md)** – why keeping graphics on helps LD export  

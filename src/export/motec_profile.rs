@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::config;
+use crate::export::distance::distance_on_physics_time;
 use crate::record::{GraphicsRecord, PhysicsRecord};
 
 /// Nominal wheel radius for rad/s → km/h (ACC wheel_angular_speed).
@@ -73,6 +74,7 @@ pub enum ChannelSource {
     Gear,
     GForceX,
     GForceY,
+    GForceZ,
     GForceTotal,
     EngineRotation,
     GearOk,
@@ -126,6 +128,8 @@ pub enum ChannelSource {
     GraphicsPosX,
     GraphicsPosY,
     GraphicsPosZ,
+    /// On the physics clock; see `export::distance`.
+    DistanceTraveled,
     Clutch,
     Fuel,
     Tc,
@@ -296,6 +300,7 @@ impl ChannelSource {
             "gear" => Gear,
             "g_force_x" => GForceX,
             "g_force_y" => GForceY,
+            "g_force_z" => GForceZ,
             "g_force_total" => GForceTotal,
             "engine_rotation" => EngineRotation,
             "gear_ok" => GearOk,
@@ -349,6 +354,7 @@ impl ChannelSource {
             "graphics_pos_x" => GraphicsPosX,
             "graphics_pos_y" => GraphicsPosY,
             "graphics_pos_z" => GraphicsPosZ,
+            "distance_traveled" => DistanceTraveled,
             "clutch" => Clutch,
             "fuel" => Fuel,
             "tc" => Tc,
@@ -595,10 +601,22 @@ pub fn build_ld_channels(
 ) -> Result<Vec<(String, String, Vec<f32>)>, String> {
     let mut records = records.to_vec();
     crate::record::ensure_capture_times(&mut records, sample_rate_hz);
+    let clock = uniform_clock(&records, sample_rate_hz);
+    let on_clock = |data: Vec<f32>| -> Vec<f32> { clock.iter().map(|&i| data[i]).collect() };
     let has_graphics = graphics.map(|(g, _)| !g.is_empty()).unwrap_or(false);
     let mut out = Vec::new();
     for ch in &profile.channels {
         if ch.graphics_only && !has_graphics {
+            continue;
+        }
+        if ch.source == ChannelSource::DistanceTraveled {
+            // Left out when it can't be matched to the physics samples, as in
+            // the CSV: a wrong distance is worse than none.
+            let Some((g, _)) = graphics else { continue };
+            if let Ok(metres) = distance_on_physics_time(&records, g) {
+                let data = metres.iter().map(|&m| m as f32 * ch.scale + ch.offset).collect();
+                out.push((ch.name.clone(), ch.unit.clone(), on_clock(data)));
+            }
             continue;
         }
         let mut data = extract_channel(
@@ -615,9 +633,65 @@ pub fn build_ld_channels(
         if ch.skip_if_zero && data.iter().all(|&v| v == 0.0) {
             continue;
         }
-        out.push((ch.name.clone(), ch.unit.clone(), data));
+        out.push((ch.name.clone(), ch.unit.clone(), on_clock(data)));
     }
     Ok(out)
+}
+
+/// Mean contact point of the wheels on the ground. A wheel in the air reports
+/// (0, 0, 0), which must not pull the car towards the origin. All zero when no
+/// wheel touches the ground.
+fn car_position(record: &PhysicsRecord) -> [f32; 3] {
+    let p = &record.tyre_contact_point;
+    let mut sum = [0.0; 3];
+    let mut wheels = 0.0;
+    for w in [&p.front_left, &p.front_right, &p.rear_left, &p.rear_right] {
+        let point = [w.x, w.y, w.z];
+        if point.iter().any(|&v| v != 0.0) {
+            wheels += 1.0;
+            for (s, v) in sum.iter_mut().zip(point) {
+                *s += v;
+            }
+        }
+    }
+    if wheels > 0.0 { sum.map(|s| s / wheels) } else { sum }
+}
+
+/// For each tick of a constant `sample_rate_hz` clock, the index of the latest
+/// record taken by then.
+///
+/// An `.ld` channel has a rate but no timestamps, while the recorder's rate
+/// varies. Written one to one, a 279 s recording lasted 267 s in the `.ld`.
+/// Records are written one to one only if their times are unusable, or so far
+/// apart that the file would grow to several times its size.
+fn uniform_clock(records: &[PhysicsRecord], sample_rate_hz: u32) -> Vec<usize> {
+    const MAX_GROWTH: f64 = 4.0;
+    let one_to_one = || (0..records.len()).collect();
+    let (Some(first), Some(last)) = (records.first(), records.last()) else {
+        return Vec::new();
+    };
+    let hz = f64::from(sample_rate_hz.max(1));
+    let start = first.capture_time_sec;
+    let ticks = ((last.capture_time_sec - start) * hz).round();
+    let usable = records.is_sorted_by(|a, b| a.capture_time_sec <= b.capture_time_sec)
+        && ticks.is_finite()
+        && ticks > 0.0
+        && ticks <= records.len() as f64 * MAX_GROWTH;
+    if !usable {
+        return one_to_one();
+    }
+    // Half a tick of tolerance, so that rounding doesn't repeat samples of a
+    // recording that already is at this rate.
+    let mut i = 0;
+    (0..=ticks as usize)
+        .map(|tick| {
+            let now = start + (tick as f64 + 0.5) / hz;
+            while i + 1 < records.len() && records[i + 1].capture_time_sec <= now {
+                i += 1;
+            }
+            i
+        })
+        .collect()
 }
 
 fn extract_channel(
@@ -638,9 +712,11 @@ fn extract_channel(
         ChannelSource::Gear => records.iter().map(|r| r.gear as f32).collect(),
         ChannelSource::GForceX => records.iter().map(|r| r.g_force.x).collect(),
         ChannelSource::GForceY => records.iter().map(|r| r.g_force.y).collect(),
+        ChannelSource::GForceZ => records.iter().map(|r| r.g_force.z).collect(),
+        // Horizontal plane: the game is Y-up, so y is vertical.
         ChannelSource::GForceTotal => records
             .iter()
-            .map(|r| (r.g_force.x * r.g_force.x + r.g_force.y * r.g_force.y).sqrt())
+            .map(|r| (r.g_force.x * r.g_force.x + r.g_force.z * r.g_force.z).sqrt())
             .collect(),
         ChannelSource::EngineRotation => records
             .iter()
@@ -689,21 +765,7 @@ fn extract_channel(
                 ChannelSource::CarPosY => 1,
                 _ => 2,
             };
-            records
-                .iter()
-                .map(|r| {
-                    let p = &r.tyre_contact_point;
-                    let vals = [
-                        (p.front_left.x + p.front_right.x + p.rear_left.x + p.rear_right.x)
-                            * 0.25,
-                        (p.front_left.y + p.front_right.y + p.rear_left.y + p.rear_right.y)
-                            * 0.25,
-                        (p.front_left.z + p.front_right.z + p.rear_left.z + p.rear_right.z)
-                            * 0.25,
-                    ];
-                    vals[idx]
-                })
-                .collect()
+            records.iter().map(|r| car_position(r)[idx]).collect()
         }
         ChannelSource::TyreContactXFl => records
             .iter()
@@ -870,6 +932,10 @@ fn extract_channel(
         ChannelSource::GraphicsPosZ => {
             let (g, _) = graphics.ok_or("graphics_pos_z requires graphics sidecar")?;
             resample_graphics_to_len(g, n, |rec| rec.car_coordinates_z)
+        }
+        ChannelSource::DistanceTraveled => {
+            let (g, _) = graphics.ok_or("distance_traveled requires graphics sidecar")?;
+            distance_on_physics_time(records, g)?.iter().map(|&m| m as f32).collect()
         }
         ChannelSource::Clutch => records.iter().map(|r| r.clutch).collect(),
         ChannelSource::Fuel => records.iter().map(|r| r.fuel).collect(),
@@ -1224,6 +1290,51 @@ mod tests {
     }
 
     #[test]
+    fn longitudinal_and_total_g_use_the_z_axis() {
+        let mut record = minimal_physics_record();
+        record.g_force.x = 0.6;
+        record.g_force.y = 5.0;
+        record.g_force.z = -0.8;
+        let value = |profile: &str, channel: &str| {
+            let p = load_profile(profile, None).unwrap();
+            let out = build_ld_channels(&p, &[record.clone()], 300, None).unwrap();
+            let c = out.iter().find(|c| c.0 == channel);
+            c.unwrap_or_else(|| panic!("{profile} has no {channel}")).2[0]
+        };
+        assert!((value("rally", "G Force Long") + 0.8).abs() < 1e-6);
+        assert!((value("all_data", "g_force_z") + 0.8).abs() < 1e-6);
+        assert!((value("all_data", "g_force_total") - 1.0).abs() < 1e-6);
+    }
+
+    /// The installer ships its own copies, which once kept old units after a fix.
+    #[test]
+    fn installer_profiles_match_the_built_in_ones() {
+        let body = |s: &str| -> Vec<String> {
+            let lines = s.lines().map(str::trim_end).filter(|l| !l.starts_with('#'));
+            lines.map(String::from).collect()
+        };
+        for (id, built_in, shipped) in [
+            (
+                "rbr",
+                include_str!("../../config/motec_profiles/rbr.toml"),
+                include_str!("../../install/config/motec_profiles/rbr.toml"),
+            ),
+            (
+                "rally",
+                include_str!("../../config/motec_profiles/rally.toml"),
+                include_str!("../../install/config/motec_profiles/rally.toml"),
+            ),
+            (
+                "all_data",
+                include_str!("../../config/motec_profiles/all_data.toml"),
+                include_str!("../../install/config/motec_profiles/all_data.toml"),
+            ),
+        ] {
+            assert_eq!(body(built_in), body(shipped), "{id}");
+        }
+    }
+
+    #[test]
     fn all_data_profile_drops_flagged_channels_when_recording_is_all_zero() {
         let profile = load_profile("all_data", None).expect("all_data");
         let total = profile.channels.len();
@@ -1234,6 +1345,73 @@ mod tests {
         zero_record.rpm = 6000;
         let out = build_ld_channels(&profile, &[zero_record], 300, None).unwrap();
         assert_eq!(out.len(), total - flagged - graphics_only);
+    }
+
+    #[test]
+    fn distance_is_exported_only_when_it_matches_the_physics_samples() {
+        use crate::record::test_support::minimal_graphics_record;
+        let profile = load_profile("all_data", None).expect("all_data");
+        let physics: Vec<_> = (0..600)
+            .map(|i| {
+                let mut p = minimal_physics_record();
+                p.capture_time_sec = f64::from(i) * 0.0041;
+                p
+            })
+            .collect();
+        // One graphics sample per 16 ms, the recorder's rule.
+        let graphics: Vec<_> = (1..150)
+            .map(|i| {
+                let mut g = minimal_graphics_record();
+                g.distance_traveled = i as f32;
+                g
+            })
+            .collect();
+        let distance = |g: &[GraphicsRecord]| {
+            build_ld_channels(&profile, &physics, 250, Some((g, 60)))
+                .unwrap()
+                .into_iter()
+                .find(|(name, _, _)| name == "distance_traveled")
+        };
+        let (_, unit, data) = distance(&graphics).expect("distance channel");
+        assert_eq!(unit, "m");
+        // 599 steps of 4.1 ms at 250 Hz.
+        assert_eq!(data.len(), 615);
+        assert!(data.last().unwrap() - data[0] > 140.0);
+        assert!(distance(&graphics[..40]).is_none());
+    }
+
+    #[test]
+    fn a_wheel_in_the_air_does_not_move_the_car() {
+        let mut p = minimal_physics_record();
+        assert_eq!(car_position(&p), [0.0; 3]);
+        let wheels = &mut p.tyre_contact_point;
+        (wheels.front_left.x, wheels.front_left.z) = (1000.0, -400.0);
+        (wheels.rear_right.x, wheels.rear_right.z) = (1002.0, -402.0);
+        assert_eq!(car_position(&p), [1001.0, 0.0, -401.0]);
+    }
+
+    #[test]
+    fn channels_keep_real_time_when_the_recording_rate_varies() {
+        let at = |times: &[f64]| -> Vec<PhysicsRecord> {
+            times
+                .iter()
+                .map(|&t| {
+                    let mut p = minimal_physics_record();
+                    p.capture_time_sec = t;
+                    p
+                })
+                .collect()
+        };
+        // Exactly at the rate: unchanged.
+        let steady: Vec<f64> = (0..100).map(|i| f64::from(i) / 100.0).collect();
+        assert_eq!(uniform_clock(&at(&steady), 100), (0..100).collect::<Vec<_>>());
+        // A gap holds the last value, faster samples are thinned.
+        let varying = at(&[0.0, 0.01, 0.04, 0.042, 0.05]);
+        assert_eq!(uniform_clock(&varying, 100), vec![0, 1, 1, 1, 3, 4]);
+        // Unusable times: one to one.
+        assert_eq!(uniform_clock(&at(&[0.0, 0.0]), 100), vec![0, 1]);
+        assert_eq!(uniform_clock(&at(&[0.0, 900.0]), 100), vec![0, 1]);
+        assert!(uniform_clock(&[], 100).is_empty());
     }
 
     #[test]

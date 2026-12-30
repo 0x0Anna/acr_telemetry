@@ -308,6 +308,11 @@ fn horizontal_speed_mps(lv_x: f32, lv_z: f32) -> f64 {
     (x * x + z * z).sqrt()
 }
 
+/// `frozen_pos` needs at least this much expected movement (metres).
+const FROZEN_MIN_EXPECTED_M: f64 = 0.01;
+/// `frozen_pos` when less than this share of the expected movement happened.
+const FROZEN_MAX_FRACTION: f64 = 0.25;
+
 fn evaluate_tick(prev: &PhysicsTick, curr: &PhysicsTick, cfg: &TimingQualityConfig) -> TickCheck {
     let dt = curr.at.duration_since(prev.at).as_secs_f64();
     let packet_delta = if curr.packet_id >= prev.packet_id {
@@ -352,7 +357,15 @@ fn evaluate_tick(prev: &PhysicsTick, curr: &PhysicsTick, cfg: &TimingQualityConf
         if err > cfg.pos_vel_slop_m && rel > cfg.pos_vel_rel_slop {
             flags.push("vel_pos_mismatch");
         }
-        if dist < 0.05 && v_avg > 1.0 {
+        // Measured against the distance this interval should have covered: one
+        // ~3 ms physics step moves less than 5 cm at any speed below 60 km/h,
+        // so an absolute limit alone would call normal driving frozen. Below
+        // 1 cm expected, position resolution hides the difference.
+        if dist < 0.05
+            && v_avg > 1.0
+            && expected_dist >= FROZEN_MIN_EXPECTED_M
+            && dist < FROZEN_MAX_FRACTION * expected_dist
+        {
             flags.push("frozen_pos");
         }
         if dist > cfg.pos_vel_slop_m && v_avg < 0.5 && curr.speed_kmh > 3.0 {
@@ -491,6 +504,18 @@ mod tests {
         prev.at = Instant::now() - Duration::from_millis(3);
         curr.at = Instant::now();
         let c = evaluate_tick(&prev, &curr, &cfg);
-        assert!(!c.is_suspect());
+        assert!(!c.is_suspect(), "flags={:?}", c.flags);
+    }
+
+    #[test]
+    fn stuck_position_at_speed_is_frozen() {
+        let cfg = TimingQualityConfig::default();
+        for (dt_ms, x) in [(3, 0.0), (3, 0.005), (50, 0.04)] {
+            let prev = tick(1, 0.0, 0.0, (10.0, 0.0, 0.0));
+            let mut curr = tick(2, x, 0.0, (10.0, 0.0, 0.0));
+            curr.at = prev.at + Duration::from_millis(dt_ms);
+            let c = evaluate_tick(&prev, &curr, &cfg);
+            assert!(c.flags.contains(&"frozen_pos"), "dt={dt_ms} x={x} flags={:?}", c.flags);
+        }
     }
 }

@@ -27,6 +27,8 @@ distance_reset_cooldown_secs = 8
 default_method = "csv"
 # Default path for SQLite database (relative to CWD or absolute)
 sqlite_db_path = "c:/temp/acc/telemetry.db"
+# Directory for CSV/LD/SHP exports. Empty = next to the .rkyv file.
+output_dir = ""
 
 # MoTeC .ld channel naming (acr_export, acr_motec, acr_recorder --motec)
 [export.motec]

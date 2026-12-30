@@ -5,24 +5,36 @@ https://youtu.be/IYoPnljtn9o
 
 Telemetry recording and analysis for **Assetto Corsa Competizione (ACC)** and **Assetto Corsa Rally**. Records physics data at ~333 Hz and exports to CSV, MoTeC LD (minimal working PoC), or SQLite for Grafana dashboards.
 
+This is a fork of [decnet100/acr_telemetry](https://github.com/decnet100/acr_telemetry). It adds:
+
+- **`acr_launcher`**, a desktop launcher for the tools below, with a recordings list and a read-only view of the game's saved setups
+- full physics coverage in the MoTeC `all_data` profile, and corrected units, axes, dates and durations in exports
+- recording that waits for the game and leaves out samples taken in menus
+- car, track and driver names and `distance_traveled` in CSV exports
+- `--status-json` for programs that control the tools
+
+For setup work and analysis of the recordings, see [shakedown-engineer](https://github.com/0x0Anna/shakedown-engineer).
+
 ### MoTeC LD status (current)
 
 - The LD export is currently a **minimal compatible implementation** (validated with MoTeC i2 + RBR Motec v105 workspace).
 - Core channels and several RBR workspace-compatible aliases are exported (e.g. `speed`, `throttle`, `brake`, `steering`, `engineRotation`, `gear_ok`, G-force and selected suspension/tyre channels).
-- This is still a staged rollout; not all workspace channels are mapped yet.
+- The `all_data` profile exports every physics channel the game provides. The `rbr` and `rally` profiles cover the channels their workspaces expect; those the game doesn't provide are left out.
 - Feedback is very welcome: if a channel looks wrong or missing, please open an issue and include the `.rkyv` filename and workspace used.
 
 ## Project Structure
 
 | Path | Contents |
 |------|----------|
-| **src/** | Rust source (acr_recorder, acr_export, acr_telemetry_bridge) |
-| **crates/acr-launcher/** | `acr_launcher`: Slint GUI wrapping the CLI tools (Status/Record/Export/Track Match/Plot Recording/Grip Estimator/Telemetry Bridge/Hotkeys tabs) – optional, the CLI tools work standalone without it |
+| **src/** | Rust source of the CLI tools |
+| **crates/acr-launcher/** | `acr_launcher`: Slint GUI wrapping the CLI tools (Status/Record/Recordings/Export/Track Match/Plot Recording/Grip Estimator/Telemetry Bridge/Analysis Export/Setups/Hotkeys tabs) – optional, the CLI tools work standalone without it |
+| **crates/acr-timing\*/**, **crates/acr-pacenote/** | Sector timing, track matching and pacenotes |
+| **timing/**, **reference_tracks/** | Sector gates and reference tracks |
 | **config-examples/** | Example TOML configs: `acr_recorder.toml`, `acr_telemetry_bridge.toml`, `telemetry_color.toml` – copy to CWD or `bin/` as needed. |
 | **batch/** | Helper scripts: `acr_stop.bat`, `acr_marker_good.bat`, `acr_marker_bad.bat`, `acr_note_aborted.bat` – write into the notes directory and/or signal stop. |
 | **acr_receiver/** | Web dashboard for live telemetry on phone/second device |
 | **vendor/** | acc_shared_memory_rs (ACC shared memory) |
-| **grafanimate/** | Grafana dashboard, animation tooling |
+| **grafana/** | Grafana dashboards and setup guides |
 
 ## Quick Start
 
@@ -37,7 +49,7 @@ This compilation uses Rust (https://rust-lang.org/tools/install/). Please instal
    ```bash
    cargo build --release
    ```
-   This will automatically download all required libraries. Binaries will be created in `target/release/`: `acr_recorder.exe`, `acr_export.exe`, `acr_telemetry_bridge.exe`.
+   This will automatically download all required libraries. Binaries will be created in `target/release/`. Build the launcher with `cargo build --release -p acr_launcher`; keep it in the same folder as the other tools. It covers steps 4 to 6 below.
 
 2. **Configure**
    - **Recorder / Export:** `acr_recorder.toml` in the current working directory or `~/.config/acr_recorder/config.toml`. Copy from **`config-examples/acr_recorder.toml`** and adjust paths.
@@ -47,7 +59,7 @@ This compilation uses Rust (https://rust-lang.org/tools/install/). Please instal
 3. **Run from target/release/ or copy elsewhere/**  
    If you use the executables in a different folder for convenience, copy the toml config files from config-examples along with them so they're in the same folder. 
 
-4. **Record**: Run `acr_recorder.exe` (from `bin/` or `target/release/`) while ACC/AC Rally is running. By default, physics (~333 Hz) and **graphics** (~60 Hz, for Grafana e.g. `distance_traveled`) are recorded. Disable graphics in `acr_recorder.toml` with `record_graphics = false` or via `--no-graphics`. **Ctrl+C** to stop, or run `batch\acr_stop.bat` (bind to game controller for in-game stop). The stop file is created in the **notes directory** (default `%APPDATA%\acr_telemetry` on Windows).
+4. **Record**: Run `acr_recorder.exe` (from `bin/` or `target/release/`) before or after starting ACC/AC Rally; it waits for the game. By default, physics (~333 Hz) and **graphics** (~60 Hz, for Grafana e.g. `distance_traveled`) are recorded. Disable graphics in `acr_recorder.toml` with `record_graphics = false` or via `--no-graphics`. **Ctrl+C** to stop, or run `batch\acr_stop.bat` (bind to game controller for in-game stop). The stop file is created in the **notes directory** (default `%APPDATA%\acr_telemetry` on Windows).
 
 5. **Export**: `acr_export telemetry_raw --sqlite` (or `acr_export --rawDir --sqlite` to use the raw dir from config). Creates/updates the SQLite database for Grafana.
 
@@ -86,6 +98,9 @@ This folder `%APPDATA%\acr_telemetry` will serve as the location for temporary n
 - **[docs/MOTEC.md](docs/MOTEC.md)** – MoTeC `.ld` export (live and post-export).
 - **[docs/MOTEC_PROFILES.md](docs/MOTEC_PROFILES.md)** – TOML profiles: channel names for your MoTeC i2 workspace.
 - **[docs/EXPORT.md](docs/EXPORT.md)** – acr_export: options, batch mode, CSV vs SQLite, sidecars.
+- **[docs/STATUS_JSON.md](docs/STATUS_JSON.md)** – `--status-json`: machine-readable state of the recorder, bridge, track match and analysis server.
+- **[docs/RECORDER.md](docs/RECORDER.md)** – acr_recorder: configuration, ring mode, sampling.
+- **[docs/RTSS_OVERLAY.md](docs/RTSS_OVERLAY.md)**, **[docs/TIMING_SUBSECTORS.md](docs/TIMING_SUBSECTORS.md)** – Track matching, sector timing and the RTSS overlay.
 - **[docs/FIELDS.md](docs/FIELDS.md)** – Available telemetry fields (data variables) with short descriptions.
 - **[docs/GRAPHICS_STATICS_FIELDS.md](docs/GRAPHICS_STATICS_FIELDS.md)** – Graphics/statics/physics SQLite columns vs `GraphicsRecord` / `StaticsRecord` / `PhysicsRecord`, migrations, and ACC-only field notes.
 - **[docs/BRIDGE.md](docs/BRIDGE.md)** – Bridge web dashboard readme.

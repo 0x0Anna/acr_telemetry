@@ -66,6 +66,7 @@ Or in a separate **`telemetry_color.toml`** (same directory or `~/.config/acr_re
 | `--http [ADDR]` | Serve HTTP dashboard |
 | `--udp HOST:PORT` | Send JSON over UDP |
 | `--unit c\|f\|k` | Temperature unit |
+| `--status-json` | Print state changes as JSON lines on stdout ([STATUS_JSON.md](STATUS_JSON.md)) |
 
 
 ### Performance Considerations

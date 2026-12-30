@@ -75,6 +75,7 @@ source = "speed_kmh"     # Sim field id (see table below)
 # scale = 1.0            # Optional multiplier (default 1)
 # offset = 0.0           # Optional offset (default 0)
 # graphics = false       # If true, channel only when *.graphics.rkyv exists
+# skip_if_zero = false   # If true, leave the channel out when every sample is 0
 ```
 
 - **`[[channels]]`** — repeat for each channel. Order is the order written to the LD file.
@@ -82,6 +83,7 @@ source = "speed_kmh"     # Sim field id (see table below)
 - **`source`** — internal ACR field; see §4. Unknown sources fail at load time with a clear error.
 - **`scale` / `offset`** — applied per sample: `value = raw * scale + offset`. Example: `gas` is 0–1 in sim data; Rally uses `scale = 100.0` for `Throttle Pos` in percent.
 - **`graphics = true`** — channel is **skipped** unless a matching `*.graphics.rkyv` sidecar was recorded (`record_graphics = true` in `[recorder]`). Required for `graphics_pos_*` sources.
+- **`skip_if_zero = true`** — channel is left out of a file when every sample in that recording is exactly 0. `all_data` sets it on fields the game does not fill today, so they appear by themselves if an update starts filling them.
 
 Minimal custom profile:
 
@@ -132,8 +134,9 @@ These strings are the only valid `source` values (from `motec_profile.rs`).
 | `source` | Description |
 |----------|-------------|
 | `g_force_x` | Lateral G |
-| `g_force_y` | Longitudinal G |
-| `g_force_total` | √(x² + y²) |
+| `g_force_y` | Vertical G |
+| `g_force_z` | Longitudinal G (negative = braking) |
+| `g_force_total` | √(x² + z²) |
 
 ### Suspension
 
@@ -146,7 +149,7 @@ These strings are the only valid `source` values (from `motec_profile.rs`).
 
 | `source` | Description |
 |----------|-------------|
-| `car_pos_x`, `car_pos_y`, `car_pos_z` | Average of four tyre contact points |
+| `car_pos_x`, `car_pos_y`, `car_pos_z` | Average contact point of the tyres on the ground (0 when all are in the air) |
 | `tyre_contact_x_fl` … `tyre_contact_z_rr` | Per-corner contact point (m) |
 
 ### Tyres, brakes, wheels
@@ -161,11 +164,20 @@ These strings are the only valid `source` values (from `motec_profile.rs`).
 | `wheel_speed_kmh_front`, `wheel_speed_kmh_rear` | Average front / rear |
 | `wheel_slip_max` | Max slip over four wheels |
 
+### All other physics fields
+
+Every other field in [FIELDS.md](FIELDS.md) has a source of the same name, in the game's own units: temperatures in **K**, `slip_angle_*` in **rad**. Per-wheel fields end in `_fl`, `_fr`, `_rl`, `_rr`. Contact patch vectors put the axis first, e.g. `tyre_contact_normal_x_fl`. See `all_data.toml` for the full list.
+
 ### Graphics sidecar only (`graphics = true`)
 
 | `source` | Description |
 |----------|-------------|
 | `graphics_pos_x`, `graphics_pos_y`, `graphics_pos_z` | World coordinates from graphics packet; resampled to physics length |
+| `distance_traveled` | The game's distance counter in metres, matched to the physics samples as in the CSV (see [EXPORT.md](EXPORT.md)); left out when it can't be matched |
+
+### Timing
+
+An `.ld` channel has a fixed rate and no timestamps, while the recorder's rate varies. The exporter therefore puts all channels on a constant clock, using the latest sample at each tick, so times in the `.ld` match the `Time` column of the CSV.
 
 Sim-only channels (lambda, oil pressure, ECU maps, etc.) are **not** available from ACC/AC Rally physics and cannot be filled by these profiles.
 
@@ -205,7 +217,7 @@ Longer sim-style list (`LF.suspensionTravel`, `car.pos.*`, duplicate speed/throt
 Raw dump profile with one channel per currently supported MoTeC `source` id. Useful to quickly inspect everything the MoTeC exporter can output today.  
 Important: this is **not** 1:1 with all entries in `FIELDS.md`; it covers all sources currently implemented in `src/export/motec_profile.rs`.
 
-Compare with the files in **`config/motec_profiles/`** in the repository (same content shipped under `install/config/motec_profiles/`).
+Compare with the files in **`config/motec_profiles/`** in the repository (same content shipped under `install/config/motec_profiles/`). The installer keeps existing profile files on upgrade. Installs made before 2026-12-29 have `rally.toml` with vertical G as `G Force Long`, and °C labels on air and road temperature; delete those files before upgrading, or correct them by hand.
 
 ---
 

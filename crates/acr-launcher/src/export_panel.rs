@@ -188,10 +188,7 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
             let Some(window) = window_weak.upgrade() else { return };
             let dir = window.get_export_output_dir().to_string();
             if !dir.is_empty() {
-                // Windows-only crate (matches the rest of the workspace's
-                // #[cfg(windows)] conventions) — `explorer` is always
-                // available.
-                let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                process::open_external(&dir);
             }
         });
     }
@@ -226,6 +223,38 @@ fn append_log(window: &AppWindow, line: &str) {
     crate::append_line!(window, get_export_log, set_export_log, line);
 }
 
+/// Arguments for each `acr_export` run that exports `input` with the chosen
+/// methods. Empty paths leave the choice to acr_export and its config.
+/// `--no-prompt`: there is no console to answer questions on.
+pub(crate) fn build_invocations(
+    input: &ExportInput,
+    csv: bool,
+    sqlite: bool,
+    sqlite_path: &str,
+    output_dir: &str,
+) -> Vec<Vec<String>> {
+    let mut invocations = Vec::new();
+    let mut add = |method: &str, value: Option<&str>, extra: &[&str]| {
+        let mut args = input.base_args();
+        args.push(method.to_string());
+        args.extend(value.map(str::to_string));
+        args.extend(extra.iter().map(|a| a.to_string()));
+        args.push("--no-prompt".to_string());
+        invocations.push(args);
+    };
+    if csv {
+        if output_dir.is_empty() {
+            add("--csv", None, &[]);
+        } else {
+            add("--csv", None, &["--output-dir", output_dir]);
+        }
+    }
+    if sqlite {
+        add("--sqlite", (!sqlite_path.is_empty()).then_some(sqlite_path), &[]);
+    }
+    invocations
+}
+
 /// Build the argv list(s) to run and kick off the sequential runner
 /// thread. Validates that an input was picked and at least one method is
 /// checked, surfacing a clear error in the log/status instead of
@@ -253,26 +282,8 @@ fn run_export(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     // (garbage) --output-dir/--sqlite path argument.
     let sqlite_path = window.get_export_sqlite_path().to_string().trim().to_string();
     let out_dir_override = window.get_export_out_dir().to_string().trim().to_string();
-    let base_args = input.base_args();
-
-    let mut invocations: Vec<Vec<String>> = Vec::new();
-    if do_csv {
-        let mut args = base_args.clone();
-        args.push("--csv".to_string());
-        if !out_dir_override.is_empty() {
-            args.push("--output-dir".to_string());
-            args.push(out_dir_override.clone());
-        }
-        invocations.push(args);
-    }
-    if do_sqlite {
-        let mut args = base_args.clone();
-        args.push("--sqlite".to_string());
-        if !sqlite_path.is_empty() {
-            args.push(sqlite_path.clone());
-        }
-        invocations.push(args);
-    }
+    let invocations =
+        build_invocations(&input, do_csv, do_sqlite, &sqlite_path, &out_dir_override);
 
     let binary = process::resolve_binary("acr_export.exe");
     // "Open output folder" should point at wherever CSV/LD actually landed:
@@ -346,6 +357,31 @@ fn finish(window_weak: &Weak<AppWindow>, success: bool, status: String, output_d
             if success {
                 window.set_export_output_dir(output_dir.into());
             }
+            window.invoke_recordings_refresh();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_run_per_method_and_never_a_prompt() {
+        let file = ExportInput::File(PathBuf::from("a.rkyv"));
+        assert_eq!(
+            build_invocations(&file, true, true, "t.db", "out"),
+            [
+                vec!["a.rkyv", "--csv", "--output-dir", "out", "--no-prompt"],
+                vec!["a.rkyv", "--sqlite", "t.db", "--no-prompt"],
+            ]
+        );
+        assert_eq!(
+            build_invocations(&ExportInput::RawDir, true, true, "", ""),
+            [
+                vec!["--rawDir", "--csv", "--no-prompt"],
+                vec!["--rawDir", "--sqlite", "--no-prompt"],
+            ]
+        );
+    }
 }

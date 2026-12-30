@@ -142,7 +142,9 @@ version = "0.1.0"
 dependencies = [
  "acc_shared_memory_rs",
  "acr_recorder",
+ "chrono",
  "dirs",
+ "fontique",
  "gilrs",
  "global-hotkey",
  "rfd",
@@ -159,6 +161,7 @@ name = "acr_pacenote"
 version = "0.1.0"
 dependencies = [
  "acr_telemetry",
+ "hound",
  "rodio",
  "serde",
  "serde_json",
@@ -171,6 +174,7 @@ version = "0.0.8"
 dependencies = [
  "acc_shared_memory_rs",
  "acr_pacenote",
+ "acr_recorder",
  "acr_telemetry",
  "acr_timing",
  "acr_timing_engine",
@@ -181,7 +185,6 @@ dependencies = [
  "ctrlc",
  "dirs",
  "rkyv",
- "rodio",
  "rusqlite",
  "serde",
  "serde_json",

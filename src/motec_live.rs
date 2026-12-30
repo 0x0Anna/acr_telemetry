@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use crate::acc_wait::open_or_wait;
+use crate::acc_wait::{open_or_wait, Activity};
 use crate::config;
-use crate::export::motec_ld;
+use crate::export::{meta::ExportMeta, motec_ld};
 use crate::record::{PhysicsRecord, StaticsRecord};
 use crate::recorder::{poll_interval, TARGET_HZ};
+use crate::status::{self, State};
 
 /// Options for [`run`].
 pub struct Options {
@@ -68,6 +69,15 @@ pub fn run(options: Options, running: &AtomicBool) -> Result<(), Box<dyn std::er
     );
     eprintln!("Ctrl+C or create '{}' to stop.", stop_path.display());
 
+    status::emit(
+        State::Starting,
+        "",
+        serde_json::json!({
+            "file": ld_path.to_string_lossy(),
+            "stop_file": stop_path.to_string_lossy(),
+        }),
+    );
+
     let Some(mut acc) = open_or_wait(running, &stop_path)? else {
         return Ok(());
     };
@@ -78,6 +88,7 @@ pub fn run(options: Options, running: &AtomicBool) -> Result<(), Box<dyn std::er
 
     let mut physics_records: Vec<PhysicsRecord> = Vec::new();
     let capture_start = std::time::Instant::now();
+    let start_utc = chrono::Utc::now().to_rfc3339();
 
     let poll = poll_interval();
     let idle_sleep = Duration::from_millis(16);
@@ -86,8 +97,21 @@ pub fn run(options: Options, running: &AtomicBool) -> Result<(), Box<dyn std::er
     let mut last_print = std::time::Instant::now();
     let mut last_statics_debug = std::time::Instant::now();
 
+    let mut activity = Activity::default();
+
     while running.load(Ordering::Relaxed) && !stop_requested(&stop_path) {
-        if let Some(data) = acc.read_shared_memory()? {
+        let frame = acc.read_shared_memory()?;
+        let live = frame.as_ref().is_some_and(crate::acc_wait::frame_is_live);
+        match activity.observe(live, std::time::Instant::now()) {
+            Some(true) => status::emit(
+                State::Recording,
+                "Recording",
+                serde_json::json!({ "file": ld_path.to_string_lossy() }),
+            ),
+            Some(false) => status::emit(State::Idle, "No driving data from the game", serde_json::Value::Null),
+            None => {}
+        }
+        if let Some(data) = frame {
             update_statics(
                 &mut statics,
                 &data.statics,
@@ -99,7 +123,7 @@ pub fn run(options: Options, running: &AtomicBool) -> Result<(), Box<dyn std::er
             // but its physics fields go flat at zero once the session
             // leaves Live/Replay (menu, results, paused). Skip those
             // samples so the exported .ld doesn't end in a dead flatline.
-            if !crate::acc_wait::frame_is_live(&data) {
+            if !live {
                 consecutive_none = consecutive_none.saturating_add(1);
                 let sleep = if consecutive_none >= IDLE_THRESHOLD {
                     idle_sleep
@@ -137,6 +161,7 @@ pub fn run(options: Options, running: &AtomicBool) -> Result<(), Box<dyn std::er
         }
     }
 
+    status::emit(State::Stopping, "Writing the LD file", serde_json::Value::Null);
     eprintln!("Stopped. {} samples — writing LD…", physics_records.len());
 
     if physics_records.is_empty() {
@@ -144,7 +169,8 @@ pub fn run(options: Options, running: &AtomicBool) -> Result<(), Box<dyn std::er
         return Ok(());
     }
 
-    motec_ld::write_ld(&ld_path, &physics_records, TARGET_HZ, None)?;
+    let meta = ExportMeta::new(statics.as_ref(), Some(&start_utc));
+    motec_ld::write_ld(&ld_path, &physics_records, TARGET_HZ, &meta)?;
 
     eprintln!("Wrote {}", ld_path.display());
     Ok(())

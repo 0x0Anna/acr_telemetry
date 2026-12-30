@@ -1,4 +1,4 @@
-import { TabWidget, VerticalBox, HorizontalBox, Button, CheckBox, LineEdit, TextEdit, ScrollView, ComboBox } from "std-widgets.slint";
+import { TabWidget, VerticalBox, HorizontalBox, Button, CheckBox, LineEdit, TextEdit, ScrollView, ComboBox, ListView } from "std-widgets.slint";
 
 // Small rally-dashboard-style indicator lamp: dark/unlit at rest, red and
 // glowing when `lit` is true. Layered as housing -> lens -> highlight so
@@ -129,6 +129,85 @@ component MiniZoomStrip inherits Rectangle {
     }
 }
 
+// One recording (src/recordings_panel.rs). `path` identifies it.
+export struct RecordingRow {
+    path: string,
+    date: string,
+    track: string,
+    car: string,
+    duration: string,
+    size: string,
+    exported: string,
+    label: string,
+}
+
+// One saved car setup (src/setups_panel.rs).
+export struct SetupRow {
+    car: string,
+    name: string,
+    surface: string,
+    stage: string,
+    saved: string,
+}
+
+// A table cell: `share` is the part of the row's width it gets.
+component Cell inherits Text {
+    in property <float> share: 1;
+    horizontal-stretch: root.share;
+    min-width: 0px;
+    preferred-width: 0px;
+    overflow: elide;
+    vertical-alignment: center;
+    font-size: 12px;
+}
+
+// A clickable column title that shows the sort direction.
+component HeaderCell inherits Cell {
+    in property <string> title;
+    in property <bool> sorted: false;
+    in property <bool> descending: false;
+    callback clicked();
+    text: root.title + (root.sorted ? (root.descending ? " ▼" : " ▲") : "");
+    font-weight: 700;
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Background and click handling of a list row.
+component ListRow inherits Rectangle {
+    in property <bool> selected: false;
+    callback clicked();
+    height: 24px;
+    border-radius: 3px;
+    background: root.selected ? #4a90d960 : touch.has-hover ? #80808030 : transparent;
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    @children
+}
+
+// Path to the analysis application, shared by the Recordings and Setups tabs.
+component SdePathRow inherits HorizontalBox {
+    in-out property <string> path;
+    callback pick();
+    callback save();
+    Text {
+        text: "Shakedown Engineer:";
+        vertical-alignment: center;
+    }
+    LineEdit {
+        text <=> root.path;
+        placeholder-text: "path to sde-app (default: next to this launcher)";
+        edited => { root.save(); }
+    }
+    Button {
+        text: "Choose…";
+        clicked => { root.pick(); }
+    }
+}
+
 // Skeleton window for unit A of the acr-launcher plan
 // (docs/plans/acr-launcher-v1.md): a status bar plus a three-tab shell.
 // Export is still a placeholder here — filled in by a later unit. The
@@ -137,8 +216,11 @@ component MiniZoomStrip inherits Rectangle {
 // src/recorder_panel.rs).
 export component AppWindow inherits Window {
     title: "acr_telemetry launcher";
-    preferred-width: 640px;
-    preferred-height: 420px;
+    preferred-width: 1000px;
+    preferred-height: 700px;
+    // Below this the tab titles overlap and the last tabs can't be reached.
+    min-width: 1000px;
+    min-height: 600px;
 
     // Live "is ACC/AC Rally running" text, pushed from Rust's background
     // poll thread (see src/main.rs's status-poll thread and
@@ -363,6 +445,58 @@ export component AppWindow inherits Window {
     callback analysis-export-serve-start();
     callback analysis-export-serve-stop();
 
+    // Path to sde-app (src/sde.rs), saved in acr_launcher.toml.
+    in-out property <string> sde-app-path: "";
+    callback sde-pick-app();
+    callback sde-save-app-path();
+
+    // --- Recordings tab state (src/recordings_panel.rs owns the logic). ---
+    in property <[RecordingRow]> recordings-rows;
+    in property <string> recordings-folder: "";
+    in property <string> recordings-count: "";
+    in property <bool> recordings-scanning: false;
+    in-out property <string> recordings-search: "";
+    in-out property <string> recordings-sort: "date";
+    in-out property <bool> recordings-descending: true;
+    // Path of the selected recording; empty = none.
+    in property <string> recordings-selected: "";
+    in-out property <string> recordings-label: "";
+    in-out property <string> recordings-notes: "";
+    // What is on disk; differs from the two above while there are edits.
+    in-out property <string> recordings-saved-label: "";
+    in-out property <string> recordings-saved-notes: "";
+    // An export is running.
+    in-out property <bool> recordings-busy: false;
+    in property <string> recordings-status: "";
+    // Non-empty while the user is asked to confirm a delete.
+    in property <string> recordings-delete-question: "";
+
+    callback recordings-refresh();
+    callback recordings-view-changed();
+    callback recordings-sort-by(string);
+    callback recordings-select(string);
+    callback recordings-open-folder();
+    callback recordings-save-notes();
+    callback recordings-revert-notes();
+    // true = SQLite, false = CSV + LD.
+    callback recordings-export(bool);
+    callback recordings-open-in-sde();
+    callback recordings-delete();
+    callback recordings-delete-confirm();
+    callback recordings-delete-cancel();
+
+    // --- Setups tab state (src/setups_panel.rs owns the logic). ---
+    in property <[SetupRow]> setups-rows;
+    in-out property <string> setups-path: "";
+    in property <string> setups-status: "";
+    in property <int> setups-selected: -1;
+    in property <string> setups-details: "";
+
+    callback setups-pick-file();
+    callback setups-reload();
+    callback setups-select(int);
+    callback setups-open-in-sde();
+
     VerticalBox {
         Text {
             text: root.status-text;
@@ -434,491 +568,677 @@ export component AppWindow inherits Window {
 
             Tab {
                 title: "Record";
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
+                        alignment: start;
+
+                        HorizontalBox {
+                            Text {
+                                text: "Raw output dir:";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.recorder-raw-output-dir;
+                            }
+                        }
+
+                        HorizontalBox {
+                            Text {
+                                text: "Notes dir:";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.recorder-notes-dir;
+                            }
+                        }
+
+                        HorizontalBox {
+                            CheckBox {
+                                text: "Record graphics (~60 Hz)";
+                                checked <=> root.recorder-record-graphics;
+                            }
+                            CheckBox {
+                                text: "Ring mode";
+                                checked <=> root.recorder-ring-mode;
+                            }
+                        }
+
+                        HorizontalBox {
+                            Text {
+                                text: "Ring slots:";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.recorder-ring-slots;
+                                width: 60px;
+                            }
+                            Text {
+                                text: "Ring prefix:";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.recorder-ring-prefix;
+                            }
+                        }
+
+                        HorizontalBox {
+                            CheckBox {
+                                text: "Record directly to MoTeC (no rkyv)";
+                                checked <=> root.recorder-motec-mode;
+                            }
+                        }
+
+                        HorizontalBox {
+                            Text {
+                                text: "MoTeC profile:";
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: ["rbr", "rally", "all_data"];
+                                current-value <=> root.recorder-motec-profile;
+                            }
+                            Text {
+                                text: "Channel set for .ld export (acr_motec, --motec, and Export's CSV/LD).";
+                                wrap: word-wrap;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalBox {
+                            alignment: start;
+                            Button {
+                                text: "Save settings";
+                                clicked => { root.recorder-save(); }
+                            }
+                            Text {
+                                text: "Writes these Record tab settings to acr_recorder.toml (Start does this automatically too — use this to save without starting).";
+                                wrap: word-wrap;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalBox {
+                            Button {
+                                text: "Start";
+                                enabled: !root.recorder-running;
+                                clicked => { root.recorder-start(); }
+                            }
+                            Button {
+                                text: "Stop";
+                                enabled: root.recorder-running;
+                                clicked => { root.recorder-stop(); }
+                            }
+                        }
+
+                        HorizontalBox {
+                            alignment: start;
+                            RecordingLamp {
+                                lit: root.recorder-running;
+                            }
+                            Text {
+                                text: root.recorder-status-pill;
+                                font-size: 14px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: root.recorder-status-text;
+                        }
+
+                        ScrollView {
+                            height: 140px;
+                            TextEdit {
+                                text: root.recorder-log-text;
+                                read-only: true;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "Recordings";
                 VerticalBox {
-                    alignment: start;
-
                     HorizontalBox {
-                        Text {
-                            text: "Raw output dir:";
-                            vertical-alignment: center;
-                        }
+                        padding: 0px;
                         LineEdit {
-                            text <=> root.recorder-raw-output-dir;
-                        }
-                    }
-
-                    HorizontalBox {
-                        Text {
-                            text: "Notes dir:";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.recorder-notes-dir;
-                        }
-                    }
-
-                    HorizontalBox {
-                        CheckBox {
-                            text: "Record graphics (~60 Hz)";
-                            checked <=> root.recorder-record-graphics;
-                        }
-                        CheckBox {
-                            text: "Ring mode";
-                            checked <=> root.recorder-ring-mode;
-                        }
-                    }
-
-                    HorizontalBox {
-                        Text {
-                            text: "Ring slots:";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.recorder-ring-slots;
-                            width: 60px;
+                            text <=> root.recordings-search;
+                            placeholder-text: "Search track, car, label, notes, date…";
+                            edited => { root.recordings-view-changed(); }
                         }
                         Text {
-                            text: "Ring prefix:";
+                            text: root.recordings-scanning ? "Reading…" : root.recordings-count;
                             vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.recorder-ring-prefix;
-                        }
-                    }
-
-                    HorizontalBox {
-                        CheckBox {
-                            text: "Record directly to MoTeC (no rkyv)";
-                            checked <=> root.recorder-motec-mode;
-                        }
-                    }
-
-                    HorizontalBox {
-                        Text {
-                            text: "MoTeC profile:";
-                            vertical-alignment: center;
-                        }
-                        ComboBox {
-                            model: ["rbr", "rally", "all_data"];
-                            current-value <=> root.recorder-motec-profile;
-                        }
-                        Text {
-                            text: "Channel set for .ld export (acr_motec, --motec, and Export's CSV/LD).";
-                            wrap: word-wrap;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    HorizontalBox {
-                        alignment: start;
-                        Button {
-                            text: "Save settings";
-                            clicked => { root.recorder-save(); }
-                        }
-                        Text {
-                            text: "Writes these Record tab settings to acr_recorder.toml (Start does this automatically too — use this to save without starting).";
-                            wrap: word-wrap;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    HorizontalBox {
-                        Button {
-                            text: "Start";
-                            enabled: !root.recorder-running;
-                            clicked => { root.recorder-start(); }
                         }
                         Button {
-                            text: "Stop";
-                            enabled: root.recorder-running;
-                            clicked => { root.recorder-stop(); }
+                            text: "Refresh";
+                            enabled: !root.recordings-scanning;
+                            clicked => { root.recordings-refresh(); }
                         }
-                    }
-
-                    HorizontalBox {
-                        alignment: start;
-                        RecordingLamp {
-                            lit: root.recorder-running;
-                        }
-                        Text {
-                            text: root.recorder-status-pill;
-                            font-size: 14px;
-                            vertical-alignment: center;
+                        Button {
+                            text: "Open folder";
+                            clicked => { root.recordings-open-folder(); }
                         }
                     }
                     Text {
-                        text: root.recorder-status-text;
+                        text: root.recordings-folder;
+                        font-size: 11px;
+                        overflow: elide;
                     }
 
-                    ScrollView {
-                        height: 140px;
-                        TextEdit {
-                            text: root.recorder-log-text;
-                            read-only: true;
-                            wrap: word-wrap;
+                    HorizontalLayout {
+                        height: 24px;
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 8px;
+                        for column in [
+                            { id: "date", title: "Date", share: 3 },
+                            { id: "track", title: "Track", share: 3 },
+                            { id: "car", title: "Car", share: 3 },
+                            { id: "duration", title: "Time", share: 1.4 },
+                            { id: "size", title: "Size", share: 1.6 },
+                            { id: "exported", title: "Exported", share: 2 },
+                            { id: "label", title: "Label / note", share: 4 },
+                        ]: HeaderCell {
+                            title: column.title;
+                            share: column.share;
+                            sorted: root.recordings-sort == column.id;
+                            descending: root.recordings-descending;
+                            clicked => { root.recordings-sort-by(column.id); }
                         }
+                    }
+                    ListView {
+                        // Gives up the height the delete question takes, so that
+                        // the question fits in a window of minimum size.
+                        min-height: root.recordings-delete-question == "" ? 130px : 62px;
+                        vertical-stretch: 1;
+                        for rec in root.recordings-rows: ListRow {
+                            selected: rec.path == root.recordings-selected;
+                            clicked => { root.recordings-select(rec.path); }
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                Cell { share: 3; text: rec.date; }
+                                Cell { share: 3; text: rec.track; }
+                                Cell { share: 3; text: rec.car; }
+                                Cell { share: 1.4; text: rec.duration; }
+                                Cell { share: 1.6; text: rec.size; }
+                                Cell { share: 2; text: rec.exported; }
+                                Cell { share: 4; text: rec.label; }
+                            }
+                        }
+                    }
+
+                    HorizontalBox {
+                        padding: 0px;
+                        Button {
+                            text: "Open in Shakedown Engineer";
+                            enabled: root.recordings-selected != "" && !root.recordings-busy;
+                            clicked => { root.recordings-open-in-sde(); }
+                        }
+                        Button {
+                            text: "Export CSV + LD";
+                            enabled: root.recordings-selected != "" && !root.recordings-busy;
+                            clicked => { root.recordings-export(false); }
+                        }
+                        Button {
+                            text: "Export to SQLite";
+                            enabled: root.recordings-selected != "" && !root.recordings-busy;
+                            clicked => { root.recordings-export(true); }
+                        }
+                        Button {
+                            text: "Delete…";
+                            enabled: root.recordings-selected != "" && !root.recordings-busy && root.recordings-delete-question == "";
+                            clicked => { root.recordings-delete(); }
+                        }
+                    }
+                    if root.recordings-delete-question != "": HorizontalLayout {
+                        height: 60px;
+                        spacing: 8px;
+                        Text {
+                            text: root.recordings-delete-question;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            color: #e04040;
+                            font-size: 12px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Cancel";
+                                clicked => { root.recordings-delete-cancel(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Delete permanently";
+                                clicked => { root.recordings-delete-confirm(); }
+                            }
+                        }
+                    }
+
+                    HorizontalBox {
+                        padding: 0px;
+                        Text {
+                            text: "Label:";
+                            vertical-alignment: center;
+                        }
+                        LineEdit {
+                            enabled: root.recordings-selected != "";
+                            text <=> root.recordings-label;
+                        }
+                        Button {
+                            text: "Save";
+                            enabled: root.recordings-label != root.recordings-saved-label || root.recordings-notes != root.recordings-saved-notes;
+                            clicked => { root.recordings-save-notes(); }
+                        }
+                        Button {
+                            text: "Revert";
+                            enabled: root.recordings-label != root.recordings-saved-label || root.recordings-notes != root.recordings-saved-notes;
+                            clicked => { root.recordings-revert-notes(); }
+                        }
+                    }
+                    TextEdit {
+                        height: 70px;
+                        enabled: root.recordings-selected != "";
+                        text <=> root.recordings-notes;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        // Fixed, so that a long message can't push controls out.
+                        height: 48px;
+                        text: root.recordings-status;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        font-size: 12px;
+                    }
+                    SdePathRow {
+                        padding: 0px;
+                        path <=> root.sde-app-path;
+                        pick => { root.sde-pick-app(); }
+                        save => { root.sde-save-app-path(); }
                     }
                 }
             }
 
             Tab {
                 title: "Export";
-                VerticalBox {
-                    alignment: start;
-
-                    Text {
-                        text: "Input";
-                        font-weight: 700;
-                    }
-                    HorizontalBox {
-                        Button {
-                            text: "Pick .rkyv file…";
-                            clicked => { root.export-pick-file(); }
-                        }
-                        Button {
-                            text: "Pick folder…";
-                            clicked => { root.export-pick-folder(); }
-                        }
-                        Button {
-                            text: "Use configured raw dir (batch)";
-                            clicked => { root.export-use-raw-dir(); }
-                        }
-                    }
-                    Text {
-                        text: root.export-mode-label;
-                        wrap: word-wrap;
-                    }
-
-                    Text {
-                        text: "Export methods";
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "MoTeC .ld is always written alongside CSV — no separate toggle needed. CSV and SQLite are run as separate acr_export invocations if both are checked (acr_export only accepts one format per run).";
-                        wrap: word-wrap;
-                        font-size: 11px;
-                    }
-                    HorizontalBox {
-                        CheckBox {
-                            text: "CSV (+ LD)";
-                            checked <=> root.export-do-csv;
-                        }
-                        CheckBox {
-                            text: "SQLite";
-                            checked <=> root.export-do-sqlite;
-                        }
-                    }
-                    HorizontalBox {
-                        visible: root.export-do-sqlite;
-                        Text {
-                            text: "DB path:";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.export-sqlite-path;
-                        }
-                    }
-
-                    Text {
-                        text: "Output folder (CSV/LD/SHP)";
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "Leave blank to write next to the source .rkyv file (default). Only affects CSV/LD/SHP — the SQLite DB path above is separate.";
-                        wrap: word-wrap;
-                        font-size: 11px;
-                    }
-                    HorizontalBox {
-                        LineEdit {
-                            text <=> root.export-out-dir;
-                            placeholder-text: "(same as source file)";
-                        }
-                        Button {
-                            text: "Pick folder…";
-                            clicked => { root.export-pick-out-dir(); }
-                        }
-                        Button {
-                            text: "Clear";
-                            clicked => { root.export-clear-out-dir(); }
-                        }
-                    }
-
-                    HorizontalBox {
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
                         alignment: start;
-                        Button {
-                            text: "Save settings";
-                            clicked => { root.export-save(); }
+
+                        Text {
+                            text: "Input";
+                            font-weight: 700;
+                        }
+                        HorizontalBox {
+                            Button {
+                                text: "Pick .rkyv file…";
+                                clicked => { root.export-pick-file(); }
+                            }
+                            Button {
+                                text: "Pick folder…";
+                                clicked => { root.export-pick-folder(); }
+                            }
+                            Button {
+                                text: "Use configured raw dir (batch)";
+                                clicked => { root.export-use-raw-dir(); }
+                            }
                         }
                         Text {
-                            text: "Remembers the checkboxes above and the SQLite/output-folder paths for next time.";
+                            text: root.export-mode-label;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Export methods";
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "MoTeC .ld is always written alongside CSV — no separate toggle needed. CSV and SQLite are run as separate acr_export invocations if both are checked (acr_export only accepts one format per run).";
                             wrap: word-wrap;
                             font-size: 11px;
-                            vertical-alignment: center;
                         }
-                    }
-                    Text {
-                        text: root.export-settings-status;
-                        font-size: 11px;
-                    }
-
-                    HorizontalBox {
-                        Button {
-                            text: root.export-running ? "Running…" : "Run export";
-                            enabled: !root.export-running;
-                            clicked => { root.export-run(); }
+                        HorizontalBox {
+                            CheckBox {
+                                text: "CSV (+ LD)";
+                                checked <=> root.export-do-csv;
+                            }
+                            CheckBox {
+                                text: "SQLite";
+                                checked <=> root.export-do-sqlite;
+                            }
                         }
-                        Button {
-                            text: "Open output folder";
-                            enabled: root.export-output-dir != "";
-                            clicked => { root.export-open-output-folder(); }
+                        HorizontalBox {
+                            visible: root.export-do-sqlite;
+                            Text {
+                                text: "DB path:";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.export-sqlite-path;
+                            }
                         }
-                    }
 
-                    Text {
-                        text: root.export-status;
-                        font-weight: 700;
-                    }
+                        Text {
+                            text: "Output folder (CSV/LD/SHP)";
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Leave blank to write next to the source .rkyv file (default). Only affects CSV/LD/SHP — the SQLite DB path above is separate.";
+                            wrap: word-wrap;
+                            font-size: 11px;
+                        }
+                        HorizontalBox {
+                            LineEdit {
+                                text <=> root.export-out-dir;
+                                placeholder-text: "(same as source file)";
+                            }
+                            Button {
+                                text: "Pick folder…";
+                                clicked => { root.export-pick-out-dir(); }
+                            }
+                            Button {
+                                text: "Clear";
+                                clicked => { root.export-clear-out-dir(); }
+                            }
+                        }
 
-                    TextEdit {
-                        text: root.export-log;
-                        read-only: true;
-                        height: 160px;
+                        HorizontalBox {
+                            alignment: start;
+                            Button {
+                                text: "Save settings";
+                                clicked => { root.export-save(); }
+                            }
+                            Text {
+                                text: "Remembers the checkboxes above and the SQLite/output-folder paths for next time.";
+                                wrap: word-wrap;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: root.export-settings-status;
+                            font-size: 11px;
+                        }
+
+                        HorizontalBox {
+                            Button {
+                                text: root.export-running ? "Running…" : "Run export";
+                                enabled: !root.export-running;
+                                clicked => { root.export-run(); }
+                            }
+                            Button {
+                                text: "Open output folder";
+                                enabled: root.export-output-dir != "";
+                                clicked => { root.export-open-output-folder(); }
+                            }
+                        }
+
+                        Text {
+                            text: root.export-status;
+                            font-weight: 700;
+                        }
+
+                        TextEdit {
+                            text: root.export-log;
+                            read-only: true;
+                            height: 160px;
+                        }
                     }
                 }
             }
 
             Tab {
                 title: "Hotkeys";
-                VerticalBox {
-                    alignment: start;
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
+                        alignment: start;
 
-                    Text {
-                        text: "Toggle Recording (Start/Stop)";
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "Keyboard: " + root.hotkeys-recording-key-label;
-                    }
-                    HorizontalBox {
-                        CheckBox {
-                            text: "Ctrl";
-                            checked <=> root.hotkeys-recording-mod-ctrl;
-                        }
-                        CheckBox {
-                            text: "Alt";
-                            checked <=> root.hotkeys-recording-mod-alt;
-                        }
-                        CheckBox {
-                            text: "Shift";
-                            checked <=> root.hotkeys-recording-mod-shift;
-                        }
-                        ComboBox {
-                            model: ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Space", "Enter", "Home", "End", "PageUp", "PageDown"];
-                            current-value <=> root.hotkeys-recording-key-choice;
-                        }
-                        Button {
-                            text: "Set";
-                            clicked => { root.hotkeys-set-recording-key(); }
-                        }
-                        Button {
-                            text: "Clear";
-                            clicked => { root.hotkeys-clear-recording-key(); }
-                        }
-                    }
-                    HorizontalBox {
                         Text {
-                            text: "Controller: " + root.hotkeys-recording-button-label;
-                            vertical-alignment: center;
+                            text: "Toggle Recording (Start/Stop)";
+                            font-weight: 700;
                         }
-                        Button {
-                            text: "Bind (press button)…";
-                            clicked => { root.hotkeys-listen-recording-button(); }
-                        }
-                        Button {
-                            text: "Clear";
-                            clicked => { root.hotkeys-clear-recording-button(); }
-                        }
-                    }
-
-                    Text {
-                        text: "Toggle Track Match (Start/Stop, live mode)";
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "Keyboard: " + root.hotkeys-track-match-key-label;
-                    }
-                    HorizontalBox {
-                        CheckBox {
-                            text: "Ctrl";
-                            checked <=> root.hotkeys-track-match-mod-ctrl;
-                        }
-                        CheckBox {
-                            text: "Alt";
-                            checked <=> root.hotkeys-track-match-mod-alt;
-                        }
-                        CheckBox {
-                            text: "Shift";
-                            checked <=> root.hotkeys-track-match-mod-shift;
-                        }
-                        ComboBox {
-                            model: ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Space", "Enter", "Home", "End", "PageUp", "PageDown"];
-                            current-value <=> root.hotkeys-track-match-key-choice;
-                        }
-                        Button {
-                            text: "Set";
-                            clicked => { root.hotkeys-set-track-match-key(); }
-                        }
-                        Button {
-                            text: "Clear";
-                            clicked => { root.hotkeys-clear-track-match-key(); }
-                        }
-                    }
-                    HorizontalBox {
                         Text {
-                            text: "Controller: " + root.hotkeys-track-match-button-label;
-                            vertical-alignment: center;
+                            text: "Keyboard: " + root.hotkeys-recording-key-label;
                         }
-                        Button {
-                            text: "Bind (press button)…";
-                            clicked => { root.hotkeys-listen-track-match-button(); }
+                        HorizontalBox {
+                            CheckBox {
+                                text: "Ctrl";
+                                checked <=> root.hotkeys-recording-mod-ctrl;
+                            }
+                            CheckBox {
+                                text: "Alt";
+                                checked <=> root.hotkeys-recording-mod-alt;
+                            }
+                            CheckBox {
+                                text: "Shift";
+                                checked <=> root.hotkeys-recording-mod-shift;
+                            }
+                            ComboBox {
+                                model: ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Space", "Enter", "Home", "End", "PageUp", "PageDown"];
+                                current-value <=> root.hotkeys-recording-key-choice;
+                            }
+                            Button {
+                                text: "Set";
+                                clicked => { root.hotkeys-set-recording-key(); }
+                            }
+                            Button {
+                                text: "Clear";
+                                clicked => { root.hotkeys-clear-recording-key(); }
+                            }
                         }
-                        Button {
-                            text: "Clear";
-                            clicked => { root.hotkeys-clear-track-match-button(); }
+                        HorizontalBox {
+                            Text {
+                                text: "Controller: " + root.hotkeys-recording-button-label;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: "Bind (press button)…";
+                                clicked => { root.hotkeys-listen-recording-button(); }
+                            }
+                            Button {
+                                text: "Clear";
+                                clicked => { root.hotkeys-clear-recording-button(); }
+                            }
                         }
-                    }
 
-                    Text {
-                        text: root.hotkeys-listening-text;
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: root.hotkeys-status-text;
-                        wrap: word-wrap;
-                    }
+                        Text {
+                            text: "Toggle Track Match (Start/Stop, live mode)";
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Keyboard: " + root.hotkeys-track-match-key-label;
+                        }
+                        HorizontalBox {
+                            CheckBox {
+                                text: "Ctrl";
+                                checked <=> root.hotkeys-track-match-mod-ctrl;
+                            }
+                            CheckBox {
+                                text: "Alt";
+                                checked <=> root.hotkeys-track-match-mod-alt;
+                            }
+                            CheckBox {
+                                text: "Shift";
+                                checked <=> root.hotkeys-track-match-mod-shift;
+                            }
+                            ComboBox {
+                                model: ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12", "Space", "Enter", "Home", "End", "PageUp", "PageDown"];
+                                current-value <=> root.hotkeys-track-match-key-choice;
+                            }
+                            Button {
+                                text: "Set";
+                                clicked => { root.hotkeys-set-track-match-key(); }
+                            }
+                            Button {
+                                text: "Clear";
+                                clicked => { root.hotkeys-clear-track-match-key(); }
+                            }
+                        }
+                        HorizontalBox {
+                            Text {
+                                text: "Controller: " + root.hotkeys-track-match-button-label;
+                                vertical-alignment: center;
+                            }
+                            Button {
+                                text: "Bind (press button)…";
+                                clicked => { root.hotkeys-listen-track-match-button(); }
+                            }
+                            Button {
+                                text: "Clear";
+                                clicked => { root.hotkeys-clear-track-match-button(); }
+                            }
+                        }
 
-                    Text {
-                        text: "Keyboard shortcuts register at the OS level (via global-hotkey) and fire even while the game window has focus. Known trade-off: if the game itself has exclusive raw-input capture on the same controller/button-box device, this launcher may not see its button presses while the game has focus — that's a device-sharing limitation, not a bug, and isn't solved in this pass.";
-                        wrap: word-wrap;
-                        font-size: 11px;
+                        Text {
+                            text: root.hotkeys-listening-text;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.hotkeys-status-text;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Keyboard shortcuts register at the OS level (via global-hotkey) and fire even while the game window has focus. Known trade-off: if the game itself has exclusive raw-input capture on the same controller/button-box device, this launcher may not see its button presses while the game has focus — that's a device-sharing limitation, not a bug, and isn't solved in this pass.";
+                            wrap: word-wrap;
+                            font-size: 11px;
+                        }
                     }
                 }
             }
 
             Tab {
                 title: "Track Match";
-                VerticalBox {
-                    alignment: start;
-
-                    Text {
-                        text: "Reference tracks";
-                        font-weight: 700;
-                    }
-                    HorizontalBox {
-                        Button {
-                            text: "Pick reference file(s)…";
-                            clicked => { root.track-match-pick-refs-files(); }
-                        }
-                        Button {
-                            text: "Pick folder…";
-                            clicked => { root.track-match-pick-refs-folder(); }
-                        }
-                    }
-                    Text {
-                        text: root.track-match-refs-label;
-                        wrap: word-wrap;
-                    }
-
-                    HorizontalBox {
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
                         alignment: start;
-                        Button {
-                            text: "Save references";
-                            clicked => { root.track-match-save-refs(); }
+
+                        Text {
+                            text: "Reference tracks";
+                            font-weight: 700;
+                        }
+                        HorizontalBox {
+                            Button {
+                                text: "Pick reference file(s)…";
+                                clicked => { root.track-match-pick-refs-files(); }
+                            }
+                            Button {
+                                text: "Pick folder…";
+                                clicked => { root.track-match-pick-refs-folder(); }
+                            }
                         }
                         Text {
-                            text: "Remembers the picked reference file(s)/folder for next launch.";
+                            text: root.track-match-refs-label;
                             wrap: word-wrap;
-                            font-size: 11px;
-                            vertical-alignment: center;
                         }
-                    }
-                    Text {
-                        text: root.track-match-settings-status;
-                        font-size: 11px;
-                    }
 
-                    HorizontalBox {
-                        CheckBox {
-                            text: "Live (runs full sector timing until stopped)";
-                            checked <=> root.track-match-live-mode;
-                        }
-                    }
-
-                    if root.track-match-live-mode: VerticalBox {
-                        alignment: start;
-
-                        HorizontalBox {
-                            Button {
-                                text: "Start";
-                                enabled: !root.track-match-running;
-                                clicked => { root.track-match-start(); }
-                            }
-                            Button {
-                                text: "Stop";
-                                enabled: root.track-match-running;
-                                clicked => { root.track-match-stop(); }
-                            }
-                        }
                         HorizontalBox {
                             alignment: start;
-                            RecordingLamp {
-                                lit: root.track-match-running;
+                            Button {
+                                text: "Save references";
+                                clicked => { root.track-match-save-refs(); }
                             }
                             Text {
-                                text: root.track-match-status-pill;
-                                font-size: 14px;
+                                text: "Remembers the picked reference file(s)/folder for next launch.";
+                                wrap: word-wrap;
+                                font-size: 11px;
                                 vertical-alignment: center;
                             }
                         }
                         Text {
-                            text: root.track-match-status-text;
+                            text: root.track-match-settings-status;
+                            font-size: 11px;
                         }
-                    }
-
-                    if !root.track-match-live-mode: VerticalBox {
-                        alignment: start;
 
                         HorizontalBox {
-                            Button {
-                                text: "Pick .rkyv input file…";
-                                clicked => { root.track-match-pick-input(); }
+                            CheckBox {
+                                text: "Live (runs full sector timing until stopped)";
+                                checked <=> root.track-match-live-mode;
                             }
                         }
-                        Text {
-                            text: root.track-match-input-path;
-                            wrap: word-wrap;
-                        }
-                        HorizontalBox {
-                            Button {
-                                text: root.track-match-offline-running ? "Running…" : "Run";
-                                enabled: !root.track-match-offline-running;
-                                clicked => { root.track-match-run(); }
-                            }
-                        }
-                        Text {
-                            text: root.track-match-offline-status;
-                            font-weight: 700;
-                        }
-                    }
 
-                    ScrollView {
-                        height: 140px;
-                        TextEdit {
-                            text: root.track-match-log-text;
-                            read-only: true;
-                            wrap: word-wrap;
+                        if root.track-match-live-mode: VerticalBox {
+                            alignment: start;
+
+                            HorizontalBox {
+                                Button {
+                                    text: "Start";
+                                    enabled: !root.track-match-running;
+                                    clicked => { root.track-match-start(); }
+                                }
+                                Button {
+                                    text: "Stop";
+                                    enabled: root.track-match-running;
+                                    clicked => { root.track-match-stop(); }
+                                }
+                            }
+                            HorizontalBox {
+                                alignment: start;
+                                RecordingLamp {
+                                    lit: root.track-match-running;
+                                }
+                                Text {
+                                    text: root.track-match-status-pill;
+                                    font-size: 14px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: root.track-match-status-text;
+                            }
+                        }
+
+                        if !root.track-match-live-mode: VerticalBox {
+                            alignment: start;
+
+                            HorizontalBox {
+                                Button {
+                                    text: "Pick .rkyv input file…";
+                                    clicked => { root.track-match-pick-input(); }
+                                }
+                            }
+                            Text {
+                                text: root.track-match-input-path;
+                                wrap: word-wrap;
+                            }
+                            HorizontalBox {
+                                Button {
+                                    text: root.track-match-offline-running ? "Running…" : "Run";
+                                    enabled: !root.track-match-offline-running;
+                                    clicked => { root.track-match-run(); }
+                                }
+                            }
+                            Text {
+                                text: root.track-match-offline-status;
+                                font-weight: 700;
+                            }
+                        }
+
+                        ScrollView {
+                            height: 140px;
+                            TextEdit {
+                                text: root.track-match-log-text;
+                                read-only: true;
+                                wrap: word-wrap;
+                            }
                         }
                     }
                 }
@@ -926,177 +1246,185 @@ export component AppWindow inherits Window {
 
             Tab {
                 title: "Plot Recording";
-                VerticalBox {
-                    alignment: start;
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
+                        alignment: start;
 
-                    Text {
-                        text: "Input";
-                        font-weight: 700;
-                    }
-                    HorizontalBox {
-                        Button {
-                            text: "Pick physics .rkyv file…";
-                            clicked => { root.plot-recording-pick-input(); }
+                        Text {
+                            text: "Input";
+                            font-weight: 700;
                         }
-                    }
-                    Text {
-                        text: root.plot-recording-input-path;
-                        wrap: word-wrap;
-                    }
+                        HorizontalBox {
+                            Button {
+                                text: "Pick physics .rkyv file…";
+                                clicked => { root.plot-recording-pick-input(); }
+                            }
+                        }
+                        Text {
+                            text: root.plot-recording-input-path;
+                            wrap: word-wrap;
+                        }
 
-                    Text {
-                        text: "Output HTML (optional)";
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "Leave blank to write next to the input file (default).";
-                        wrap: word-wrap;
-                        font-size: 11px;
-                    }
-                    HorizontalBox {
-                        LineEdit {
-                            text <=> root.plot-recording-output-path;
-                            placeholder-text: "(same folder as input)";
+                        Text {
+                            text: "Output HTML (optional)";
+                            font-weight: 700;
                         }
-                        Button {
-                            text: "Choose…";
-                            clicked => { root.plot-recording-pick-output(); }
+                        Text {
+                            text: "Leave blank to write next to the input file (default).";
+                            wrap: word-wrap;
+                            font-size: 11px;
                         }
-                    }
+                        HorizontalBox {
+                            LineEdit {
+                                text <=> root.plot-recording-output-path;
+                                placeholder-text: "(same folder as input)";
+                            }
+                            Button {
+                                text: "Choose…";
+                                clicked => { root.plot-recording-pick-output(); }
+                            }
+                        }
 
-                    HorizontalBox {
-                        Button {
-                            text: root.plot-recording-running ? "Running…" : "Run";
-                            enabled: !root.plot-recording-running;
-                            clicked => { root.plot-recording-run(); }
+                        HorizontalBox {
+                            Button {
+                                text: root.plot-recording-running ? "Running…" : "Run";
+                                enabled: !root.plot-recording-running;
+                                clicked => { root.plot-recording-run(); }
+                            }
+                            Button {
+                                text: "Open plot";
+                                enabled: root.plot-recording-last-output != "";
+                                clicked => { root.plot-recording-open(); }
+                            }
                         }
-                        Button {
-                            text: "Open plot";
-                            enabled: root.plot-recording-last-output != "";
-                            clicked => { root.plot-recording-open(); }
+
+                        Text {
+                            text: root.plot-recording-status;
+                            font-weight: 700;
                         }
-                    }
 
-                    Text {
-                        text: root.plot-recording-status;
-                        font-weight: 700;
-                    }
-
-                    TextEdit {
-                        text: root.plot-recording-log;
-                        read-only: true;
-                        height: 160px;
+                        TextEdit {
+                            text: root.plot-recording-log;
+                            read-only: true;
+                            height: 160px;
+                        }
                     }
                 }
             }
 
             Tab {
                 title: "Grip Estimator";
-                VerticalBox {
-                    alignment: start;
-
-                    HorizontalBox {
-                        CheckBox {
-                            text: "Use SQLite export instead of a raw .rkyv file";
-                            checked <=> root.grip-estimator-sqlite-mode;
-                        }
-                    }
-
-                    if root.grip-estimator-sqlite-mode: VerticalBox {
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
                         alignment: start;
+
+                        HorizontalBox {
+                            CheckBox {
+                                text: "Use SQLite export instead of a raw .rkyv file";
+                                checked <=> root.grip-estimator-sqlite-mode;
+                            }
+                        }
+
+                        if root.grip-estimator-sqlite-mode: VerticalBox {
+                            alignment: start;
+                            HorizontalBox {
+                                Button {
+                                    text: "Pick SQLite database…";
+                                    clicked => { root.grip-estimator-pick-sqlite(); }
+                                }
+                            }
+                            Text {
+                                text: root.grip-estimator-sqlite-path == "" ? "No database selected." : root.grip-estimator-sqlite-path;
+                                wrap: word-wrap;
+                            }
+                            HorizontalBox {
+                                Text {
+                                    text: "Recording ID (optional):";
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.grip-estimator-recording-id;
+                                    placeholder-text: "(all recordings)";
+                                    width: 120px;
+                                }
+                            }
+                        }
+
+                        if !root.grip-estimator-sqlite-mode: VerticalBox {
+                            alignment: start;
+                            HorizontalBox {
+                                Button {
+                                    text: "Pick .rkyv recording…";
+                                    clicked => { root.grip-estimator-pick-rkyv(); }
+                                }
+                            }
+                            Text {
+                                text: root.grip-estimator-rkyv-path == "" ? "No recording selected." : root.grip-estimator-rkyv-path;
+                                wrap: word-wrap;
+                            }
+                            HorizontalBox {
+                                Text {
+                                    text: "Track:";
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.grip-estimator-track;
+                                    placeholder-text: "unknown_track";
+                                }
+                                Text {
+                                    text: "Car:";
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.grip-estimator-car;
+                                    placeholder-text: "unknown_car";
+                                }
+                            }
+                        }
+
+                        HorizontalBox {
+                            Text {
+                                text: "Early phase (sec):";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.grip-estimator-early-sec;
+                                width: 60px;
+                            }
+                            Text {
+                                text: "Correction phase (sec):";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.grip-estimator-correction-sec;
+                                width: 60px;
+                            }
+                        }
+
                         HorizontalBox {
                             Button {
-                                text: "Pick SQLite database…";
-                                clicked => { root.grip-estimator-pick-sqlite(); }
+                                text: root.grip-estimator-running ? "Running…" : "Run";
+                                enabled: !root.grip-estimator-running;
+                                clicked => { root.grip-estimator-run(); }
                             }
                         }
+
                         Text {
-                            text: root.grip-estimator-sqlite-path == "" ? "No database selected." : root.grip-estimator-sqlite-path;
-                            wrap: word-wrap;
+                            text: root.grip-estimator-status;
+                            font-weight: 700;
                         }
-                        HorizontalBox {
-                            Text {
-                                text: "Recording ID (optional):";
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                text <=> root.grip-estimator-recording-id;
-                                placeholder-text: "(all recordings)";
-                                width: 120px;
-                            }
-                        }
-                    }
 
-                    if !root.grip-estimator-sqlite-mode: VerticalBox {
-                        alignment: start;
-                        HorizontalBox {
-                            Button {
-                                text: "Pick .rkyv recording…";
-                                clicked => { root.grip-estimator-pick-rkyv(); }
+                        ScrollView {
+                            height: 160px;
+                            TextEdit {
+                                text: root.grip-estimator-results;
+                                read-only: true;
+                                wrap: no-wrap;
                             }
-                        }
-                        Text {
-                            text: root.grip-estimator-rkyv-path == "" ? "No recording selected." : root.grip-estimator-rkyv-path;
-                            wrap: word-wrap;
-                        }
-                        HorizontalBox {
-                            Text {
-                                text: "Track:";
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                text <=> root.grip-estimator-track;
-                                placeholder-text: "unknown_track";
-                            }
-                            Text {
-                                text: "Car:";
-                                vertical-alignment: center;
-                            }
-                            LineEdit {
-                                text <=> root.grip-estimator-car;
-                                placeholder-text: "unknown_car";
-                            }
-                        }
-                    }
-
-                    HorizontalBox {
-                        Text {
-                            text: "Early phase (sec):";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.grip-estimator-early-sec;
-                            width: 60px;
-                        }
-                        Text {
-                            text: "Correction phase (sec):";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.grip-estimator-correction-sec;
-                            width: 60px;
-                        }
-                    }
-
-                    HorizontalBox {
-                        Button {
-                            text: root.grip-estimator-running ? "Running…" : "Run";
-                            enabled: !root.grip-estimator-running;
-                            clicked => { root.grip-estimator-run(); }
-                        }
-                    }
-
-                    Text {
-                        text: root.grip-estimator-status;
-                        font-weight: 700;
-                    }
-
-                    ScrollView {
-                        height: 160px;
-                        TextEdit {
-                            text: root.grip-estimator-results;
-                            read-only: true;
-                            wrap: no-wrap;
                         }
                     }
                 }
@@ -1104,98 +1432,102 @@ export component AppWindow inherits Window {
 
             Tab {
                 title: "Telemetry Bridge";
-                VerticalBox {
-                    alignment: start;
-
-                    Text {
-                        text: "Serves live ACC/AC Rally telemetry over UDP and/or HTTP for a phone or second-screen dashboard. Start the sim and get to the main menu first — the bridge connects once at startup and does not retry.";
-                        wrap: word-wrap;
-                        font-size: 11px;
-                    }
-
-                    HorizontalBox {
-                        Text {
-                            text: "Rate (Hz):";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.telemetry-bridge-rate-hz;
-                            width: 60px;
-                        }
-                        Text {
-                            text: "Temperature unit:";
-                            vertical-alignment: center;
-                        }
-                        ComboBox {
-                            model: ["c", "f", "k"];
-                            current-value <=> root.telemetry-bridge-temp-unit;
-                        }
-                    }
-
-                    HorizontalBox {
-                        CheckBox {
-                            text: "UDP";
-                            checked <=> root.telemetry-bridge-udp-enabled;
-                        }
-                        LineEdit {
-                            enabled: root.telemetry-bridge-udp-enabled;
-                            text <=> root.telemetry-bridge-udp-target;
-                            placeholder-text: "host:port";
-                        }
-                    }
-
-                    HorizontalBox {
-                        CheckBox {
-                            text: "HTTP dashboard";
-                            checked <=> root.telemetry-bridge-http-enabled;
-                        }
-                        LineEdit {
-                            enabled: root.telemetry-bridge-http-enabled;
-                            text <=> root.telemetry-bridge-http-addr;
-                            placeholder-text: "0.0.0.0:8080";
-                        }
-                    }
-
-                    HorizontalBox {
-                        Button {
-                            text: "Start";
-                            enabled: !root.telemetry-bridge-running;
-                            clicked => { root.telemetry-bridge-start(); }
-                        }
-                        Button {
-                            text: "Stop";
-                            enabled: root.telemetry-bridge-running;
-                            clicked => { root.telemetry-bridge-stop(); }
-                        }
-                        Button {
-                            text: "Open dashboard";
-                            enabled: root.telemetry-bridge-running && root.telemetry-bridge-http-enabled;
-                            clicked => { root.telemetry-bridge-open-dashboard(); }
-                        }
-                    }
-
-                    HorizontalBox {
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
                         alignment: start;
-                        RecordingLamp {
-                            lit: root.telemetry-bridge-running;
+
+                        Text {
+                            text: "Serves live ACC/AC Rally telemetry over UDP and/or HTTP for a phone or second-screen dashboard. Start the sim and get to the main menu first — the bridge connects once at startup and does not retry.";
+                            wrap: word-wrap;
+                            font-size: 11px;
+                        }
+
+                        HorizontalBox {
+                            Text {
+                                text: "Rate (Hz):";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.telemetry-bridge-rate-hz;
+                                width: 60px;
+                            }
+                            Text {
+                                text: "Temperature unit:";
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                model: ["c", "f", "k"];
+                                current-value <=> root.telemetry-bridge-temp-unit;
+                            }
+                        }
+
+                        HorizontalBox {
+                            CheckBox {
+                                text: "UDP";
+                                checked <=> root.telemetry-bridge-udp-enabled;
+                            }
+                            LineEdit {
+                                enabled: root.telemetry-bridge-udp-enabled;
+                                text <=> root.telemetry-bridge-udp-target;
+                                placeholder-text: "host:port";
+                            }
+                        }
+
+                        HorizontalBox {
+                            CheckBox {
+                                text: "HTTP dashboard";
+                                checked <=> root.telemetry-bridge-http-enabled;
+                            }
+                            LineEdit {
+                                enabled: root.telemetry-bridge-http-enabled;
+                                text <=> root.telemetry-bridge-http-addr;
+                                placeholder-text: "0.0.0.0:8080";
+                            }
+                        }
+
+                        HorizontalBox {
+                            Button {
+                                text: "Start";
+                                enabled: !root.telemetry-bridge-running;
+                                clicked => { root.telemetry-bridge-start(); }
+                            }
+                            Button {
+                                text: "Stop";
+                                enabled: root.telemetry-bridge-running;
+                                clicked => { root.telemetry-bridge-stop(); }
+                            }
+                            Button {
+                                text: "Open dashboard";
+                                enabled: root.telemetry-bridge-running && root.telemetry-bridge-http-enabled;
+                                clicked => { root.telemetry-bridge-open-dashboard(); }
+                            }
+                        }
+
+                        HorizontalBox {
+                            alignment: start;
+                            RecordingLamp {
+                                lit: root.telemetry-bridge-running;
+                            }
+                            Text {
+                                text: root.telemetry-bridge-status-pill;
+                                font-size: 14px;
+                                vertical-alignment: center;
+                            }
                         }
                         Text {
-                            text: root.telemetry-bridge-status-pill;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                        }
-                    }
-                    Text {
-                        text: root.telemetry-bridge-status-text;
-                        wrap: word-wrap;
-                    }
-
-                    ScrollView {
-                        height: 140px;
-                        TextEdit {
-                            text: root.telemetry-bridge-log;
-                            read-only: true;
+                            text: root.telemetry-bridge-status-text;
                             wrap: word-wrap;
+                        }
+
+                        ScrollView {
+                            height: 140px;
+                            TextEdit {
+                                text: root.telemetry-bridge-log;
+                                read-only: true;
+                                wrap: word-wrap;
+                            }
                         }
                     }
                 }
@@ -1203,150 +1535,239 @@ export component AppWindow inherits Window {
 
             Tab {
                 title: "Analysis Export";
-                VerticalBox {
-                    alignment: start;
-
-                    Text {
-                        text: "Slices a recording's physics/graphics by Grafana annotation tag (rid_<recording id>) out of telemetry.db and writes them into analysis.db. Telemetry/Analysis DB fields are optional (the tool resolves its own defaults); Grafana DB is required unless a GRAFANA_DB environment variable is set.";
-                        wrap: word-wrap;
-                        font-size: 11px;
-                    }
-
-                    HorizontalBox {
-                        Text {
-                            text: "Recording ID:";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.analysis-export-recording-id;
-                            placeholder-text: "e.g. 42";
-                            width: 100px;
-                        }
-                    }
-
-                    Text {
-                        text: "Grafana DB (required):";
-                        font-weight: 700;
-                    }
-                    HorizontalBox {
-                        LineEdit {
-                            text <=> root.analysis-export-grafana-db;
-                            placeholder-text: "path to grafana.db";
-                        }
-                        Button {
-                            text: "Choose…";
-                            clicked => { root.analysis-export-pick-grafana-db(); }
-                        }
-                    }
-
-                    Text {
-                        text: "Telemetry DB (optional):";
-                        font-weight: 700;
-                    }
-                    HorizontalBox {
-                        LineEdit {
-                            text <=> root.analysis-export-telemetry-db;
-                            placeholder-text: "(from acr_recorder.toml)";
-                        }
-                        Button {
-                            text: "Choose…";
-                            clicked => { root.analysis-export-pick-telemetry-db(); }
-                        }
-                    }
-
-                    Text {
-                        text: "Analysis DB (optional):";
-                        font-weight: 700;
-                    }
-                    HorizontalBox {
-                        LineEdit {
-                            text <=> root.analysis-export-analysis-db;
-                            placeholder-text: "(next to telemetry DB)";
-                        }
-                        Button {
-                            text: "Choose…";
-                            clicked => { root.analysis-export-pick-analysis-db(); }
-                        }
-                    }
-
-                    Text {
-                        text: "Serve mode (recommended)";
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "Runs a small HTTP server that the Grafana dashboard's \"Export Annotation ranges to analysis\" link triggers directly — start it once, then click that link in Grafana whenever you want to export.";
-                        wrap: word-wrap;
-                        font-size: 11px;
-                    }
-                    HorizontalBox {
-                        Text {
-                            text: "Port:";
-                            vertical-alignment: center;
-                        }
-                        LineEdit {
-                            text <=> root.analysis-export-serve-port;
-                            width: 80px;
-                        }
-                        Button {
-                            text: "Start";
-                            enabled: !root.analysis-export-serve-running;
-                            clicked => { root.analysis-export-serve-start(); }
-                        }
-                        Button {
-                            text: "Stop";
-                            enabled: root.analysis-export-serve-running;
-                            clicked => { root.analysis-export-serve-stop(); }
-                        }
-                    }
-                    HorizontalBox {
+                // Scrolls, so that a long form doesn't set the window's minimum height.
+                ScrollView {
+                    VerticalBox {
+                        padding-right: 18px; // room for the scroll bar
                         alignment: start;
-                        RecordingLamp {
-                            lit: root.analysis-export-serve-running;
+
+                        Text {
+                            text: "Slices a recording's physics/graphics by Grafana annotation tag (rid_<recording id>) out of telemetry.db and writes them into analysis.db. Telemetry/Analysis DB fields are optional (the tool resolves its own defaults); Grafana DB is required unless a GRAFANA_DB environment variable is set.";
+                            wrap: word-wrap;
+                            font-size: 11px;
+                        }
+
+                        HorizontalBox {
+                            Text {
+                                text: "Recording ID:";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.analysis-export-recording-id;
+                                placeholder-text: "e.g. 42";
+                                width: 100px;
+                            }
+                        }
+
+                        Text {
+                            text: "Grafana DB (required):";
+                            font-weight: 700;
+                        }
+                        HorizontalBox {
+                            LineEdit {
+                                text <=> root.analysis-export-grafana-db;
+                                placeholder-text: "path to grafana.db";
+                            }
+                            Button {
+                                text: "Choose…";
+                                clicked => { root.analysis-export-pick-grafana-db(); }
+                            }
+                        }
+
+                        Text {
+                            text: "Telemetry DB (optional):";
+                            font-weight: 700;
+                        }
+                        HorizontalBox {
+                            LineEdit {
+                                text <=> root.analysis-export-telemetry-db;
+                                placeholder-text: "(from acr_recorder.toml)";
+                            }
+                            Button {
+                                text: "Choose…";
+                                clicked => { root.analysis-export-pick-telemetry-db(); }
+                            }
+                        }
+
+                        Text {
+                            text: "Analysis DB (optional):";
+                            font-weight: 700;
+                        }
+                        HorizontalBox {
+                            LineEdit {
+                                text <=> root.analysis-export-analysis-db;
+                                placeholder-text: "(next to telemetry DB)";
+                            }
+                            Button {
+                                text: "Choose…";
+                                clicked => { root.analysis-export-pick-analysis-db(); }
+                            }
+                        }
+
+                        Text {
+                            text: "Serve mode (recommended)";
+                            font-weight: 700;
                         }
                         Text {
-                            text: root.analysis-export-serve-status-pill;
-                            font-size: 14px;
-                            vertical-alignment: center;
-                        }
-                    }
-                    ScrollView {
-                        height: 100px;
-                        TextEdit {
-                            text: root.analysis-export-serve-log;
-                            read-only: true;
+                            text: "Runs a small HTTP server that the Grafana dashboard's \"Export Annotation ranges to analysis\" link triggers directly — start it once, then click that link in Grafana whenever you want to export.";
                             wrap: word-wrap;
+                            font-size: 11px;
+                        }
+                        HorizontalBox {
+                            Text {
+                                text: "Port:";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                text <=> root.analysis-export-serve-port;
+                                width: 80px;
+                            }
+                            Button {
+                                text: "Start";
+                                enabled: !root.analysis-export-serve-running;
+                                clicked => { root.analysis-export-serve-start(); }
+                            }
+                            Button {
+                                text: "Stop";
+                                enabled: root.analysis-export-serve-running;
+                                clicked => { root.analysis-export-serve-stop(); }
+                            }
+                        }
+                        HorizontalBox {
+                            alignment: start;
+                            RecordingLamp {
+                                lit: root.analysis-export-serve-running;
+                            }
+                            Text {
+                                text: root.analysis-export-serve-status-pill;
+                                font-size: 14px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        ScrollView {
+                            height: 100px;
+                            TextEdit {
+                                text: root.analysis-export-serve-log;
+                                read-only: true;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Text {
+                            text: "One-shot export";
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "Runs a single export for the recording ID above and exits — useful without Serve mode running.";
+                            wrap: word-wrap;
+                            font-size: 11px;
+                        }
+                        HorizontalBox {
+                            Button {
+                                text: root.analysis-export-running ? "Running…" : "Run";
+                                enabled: !root.analysis-export-running;
+                                clicked => { root.analysis-export-run(); }
+                            }
+                        }
+
+                        Text {
+                            text: root.analysis-export-status;
+                            font-weight: 700;
+                        }
+
+                        ScrollView {
+                            height: 100px;
+                            TextEdit {
+                                text: root.analysis-export-results;
+                                read-only: true;
+                                wrap: no-wrap;
+                            }
                         }
                     }
+                }
+            }
 
+            Tab {
+                title: "Setups";
+                VerticalBox {
                     Text {
-                        text: "One-shot export";
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: "Runs a single export for the recording ID above and exits — useful without Serve mode running.";
-                        wrap: word-wrap;
+                        text: "Car setups saved in the game. This tab only reads the save file.";
                         font-size: 11px;
                     }
                     HorizontalBox {
+                        padding: 0px;
+                        Text {
+                            text: root.setups-path == "" ? "No file selected." : root.setups-path;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                        }
                         Button {
-                            text: root.analysis-export-running ? "Running…" : "Run";
-                            enabled: !root.analysis-export-running;
-                            clicked => { root.analysis-export-run(); }
+                            text: "Choose…";
+                            clicked => { root.setups-pick-file(); }
+                        }
+                        Button {
+                            text: "Reload";
+                            enabled: root.setups-path != "";
+                            clicked => { root.setups-reload(); }
+                        }
+                        Button {
+                            text: "Open in Shakedown Engineer";
+                            enabled: root.setups-path != "";
+                            clicked => { root.setups-open-in-sde(); }
                         }
                     }
-
                     Text {
-                        text: root.analysis-export-status;
-                        font-weight: 700;
+                        height: 32px;
+                        text: root.setups-status;
+                        wrap: word-wrap;
+                        overflow: elide;
+                        font-size: 12px;
                     }
 
-                    ScrollView {
-                        height: 100px;
-                        TextEdit {
-                            text: root.analysis-export-results;
-                            read-only: true;
-                            wrap: no-wrap;
+                    HorizontalLayout {
+                        height: 24px;
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 8px;
+                        Cell { share: 3; text: "Car"; font-weight: 700; }
+                        Cell { share: 3; text: "Setup"; font-weight: 700; }
+                        Cell { share: 1.4; text: "Surface"; font-weight: 700; }
+                        Cell { share: 4; text: "Stage"; font-weight: 700; }
+                        Cell { share: 2.4; text: "Saved"; font-weight: 700; }
+                    }
+                    ListView {
+                        min-height: 120px;
+                        vertical-stretch: 1;
+                        for setup[i] in root.setups-rows: ListRow {
+                            selected: i == root.setups-selected;
+                            clicked => { root.setups-select(i); }
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                Cell { share: 3; text: setup.car; }
+                                Cell { share: 3; text: setup.name; }
+                                Cell { share: 1.4; text: setup.surface; }
+                                Cell { share: 4; text: setup.stage; }
+                                Cell { share: 2.4; text: setup.saved; }
+                            }
                         }
+                    }
+                    TextEdit {
+                        min-height: 100px;
+                        preferred-height: 160px;
+                        vertical-stretch: 1;
+                        text: root.setups-details;
+                        read-only: true;
+                        wrap: no-wrap;
+                    }
+                    SdePathRow {
+                        padding: 0px;
+                        path <=> root.sde-app-path;
+                        pick => { root.sde-pick-app(); }
+                        save => { root.sde-save-app-path(); }
                     }
                 }
             }

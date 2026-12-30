@@ -71,7 +71,7 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
             let Some(window) = window_weak.upgrade() else { return };
             let out_path = window.get_plot_recording_last_output().to_string();
             if !out_path.is_empty() {
-                let _ = std::process::Command::new("explorer").arg(out_path).spawn();
+                process::open_external(&out_path);
             }
         });
     }

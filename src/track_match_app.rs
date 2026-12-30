@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use acc_shared_memory_rs::ACCSharedMemory;
+use crate::status::{self, State};
 use crate::app_config;
 use crate::config;
 use crate::export::rkyv_reader;
@@ -1377,8 +1378,15 @@ fn commit_subsection_split(
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    status::init("acr_track_match", &args);
+    status::finish(run_with_args(args))
+}
+
+fn run_with_args(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
     ctrlc_handler();
-    let cfg = parse_args(std::env::args().collect())?;
+    let cfg = parse_args(args)?;
+    status::emit(State::Starting, "", serde_json::Value::Null);
     let ref_files = resolve_reference_files(&cfg.refs)?;
     let labels = load_labels(&cfg)?;
     let refs = load_references(
@@ -2634,6 +2642,7 @@ fn print_usage() {
     eprintln!("       --beep-on-split        Play split feedback (sine/WAV — [beep] in acr_timing.toml)");
     eprintln!("       --debug-physics-1hz    Live: stderr dump of last PhysicsMap (~1/s, Rust pretty-Debug)");
     eprintln!("       --timing-debug / --no-timing-debug  Override [timing_debug] in acr_timing.toml");
+    eprintln!("       --status-json        Print state changes as JSON lines on stdout");
     eprintln!("       --config FILE.toml          Track-match config (default: acr_track_match.toml)");
     eprintln!("       --timing-config FILE.toml   Timing config (default: acr_timing.toml, same dir as --config)");
     eprintln!("       --pacenotes-config FILE.toml Pacenotes config (default: acr_pacenotes.toml, same dir)");
@@ -2945,6 +2954,43 @@ fn activate_standstill_track_lock(
     }
 }
 
+/// The live state last written as a status line.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+struct LiveStatus {
+    /// The game sent a frame.
+    connected: bool,
+    track: Option<String>,
+    armed: bool,
+}
+
+impl LiveStatus {
+    /// Called once per physics frame; writes a line only when something changed.
+    fn update(&mut self, track: Option<&str>, car: Option<&str>, armed: bool) {
+        if self.connected && self.track.as_deref() == track && self.armed == armed {
+            return;
+        }
+        *self = Self {
+            connected: true,
+            track: track.map(str::to_string),
+            armed,
+        };
+        let (state, message) = self.state();
+        status::emit(
+            state,
+            message,
+            serde_json::json!({ "track": track.unwrap_or(""), "car": car.unwrap_or("") }),
+        );
+    }
+
+    fn state(&self) -> (State, &'static str) {
+        match (&self.track, self.armed) {
+            (_, true) => (State::Armed, "Stage run armed"),
+            (Some(_), false) => (State::TrackLocked, "Track locked"),
+            (None, false) => (State::Connected, "Connected to the game"),
+        }
+    }
+}
+
 fn run_live(refs: &[ReferenceTrack], cfg: &CliConfig) -> Result<(), Box<dyn std::error::Error>> {
     let mut acc = ACCSharedMemory::new()?;
     acr_timing::timing_db::set_correlation_config(cfg.correlation.clone());
@@ -3190,6 +3236,12 @@ fn run_live(refs: &[ReferenceTrack], cfg: &CliConfig) -> Result<(), Box<dyn std:
     }
     push_rtss_osd(cfg, "")?;
     eprintln!("live mode started; waiting for ACC shared memory...");
+    status::emit(
+        State::Waiting,
+        "Waiting for the game",
+        serde_json::json!({ "stop_file": live_stop_path.to_string_lossy() }),
+    );
+    let mut reported = LiveStatus::default();
     eprintln!(
         "Ctrl+C to stop, or create {} to stop from the launcher.",
         live_stop_path.display()
@@ -3201,6 +3253,7 @@ fn run_live(refs: &[ReferenceTrack], cfg: &CliConfig) -> Result<(), Box<dyn std:
             if live_stop_path.exists() {
                 let _ = std::fs::remove_file(&live_stop_path);
                 eprintln!("Stop file detected; shutting down...");
+                status::emit(State::Stopping, "", serde_json::Value::Null);
                 RUNNING.store(false, Ordering::Relaxed);
                 continue;
             }
@@ -3266,6 +3319,7 @@ fn run_live(refs: &[ReferenceTrack], cfg: &CliConfig) -> Result<(), Box<dyn std:
                     .iter()
                     .any(|sess| sess.run.armed && !sess.run.completed)
             });
+            reported.update(locked_track.as_deref(), locked_car_model.as_deref(), stage_copilot_active);
             let speed_kmh_now = data.physics.speed_kmh as f64;
             if stage_copilot_active {
                 copilot_crash_voice.observe_high_g(&data.physics.g_force, &cfg.timing_voice);

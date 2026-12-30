@@ -43,9 +43,15 @@ pub struct Annotation {
 /// Root structure of <stem>.notes.json (written by recorder, read by acr_export).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RecordingNotesJson {
+    #[serde(default)]
     pub recording_start_utc: String,
+    #[serde(default)]
     pub recording_end_utc: String,
+    /// Short name for the recording, set in the launcher or by acr_export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Free-form notes text.
+    #[serde(default)]
     pub notes: String,
     /// Field name -> content (from acr_<field> files).
     #[serde(default)]
@@ -253,46 +259,104 @@ pub fn load_notes_from_acr_notes(
     Ok((notes_body, annotations))
 }
 
-/// Write final .notes.json (used by acr_export after user confirms notes).
-pub fn write_notes_json(
-    rkyv_path: &Path,
-    payload: &RecordingNotesJson,
-) -> std::io::Result<()> {
+/// `<stem>.notes.json` next to a recording.
+pub fn notes_json_path(rkyv_path: &Path) -> std::path::PathBuf {
     let stem = rkyv_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("recording");
-    let parent = rkyv_path.parent().unwrap_or(Path::new("."));
-    let json_path = parent.join(format!("{}.notes.json", stem));
-    let json_bytes = serde_json::to_string_pretty(payload)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-    std::fs::write(&json_path, json_bytes)?;
-    Ok(())
+    rkyv_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!("{stem}.notes.json"))
 }
 
-/// Write minimal .notes.json with only recording start/end times (used by recorder; notes handled by acr_export).
+/// Read `<stem>.notes.json`. `Ok(None)` when the recording has none.
+pub fn read_notes_json(rkyv_path: &Path) -> std::io::Result<Option<RecordingNotesJson>> {
+    match std::fs::read_to_string(notes_json_path(rkyv_path)) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Change some keys of `<stem>.notes.json` and keep all others, including ones
+/// this version doesn't know. Creates the file if the recording has none. A
+/// file that isn't a JSON object is left alone and reported as an error.
+pub fn update_notes_json(
+    rkyv_path: &Path,
+    change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+) -> std::io::Result<()> {
+    let invalid = |e: String| std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+    let path = notes_json_path(rkyv_path);
+    let mut root = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?,
+        // Programs that read this file expect these three keys.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({
+            "recording_start_utc": "",
+            "recording_end_utc": "",
+            "notes": "",
+        }),
+        Err(e) => return Err(e),
+    };
+    let map = root
+        .as_object_mut()
+        .ok_or_else(|| invalid("not a JSON object".into()))?;
+    change(map);
+    let text = serde_json::to_string_pretty(&root).map_err(|e| invalid(e.to_string()))?;
+    // Replace in one step, so an interrupted write can't lose the notes.
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Set the label and the notes text; an empty label removes it.
+pub fn save_label_and_notes(rkyv_path: &Path, label: &str, notes: &str) -> std::io::Result<()> {
+    update_notes_json(rkyv_path, |map| {
+        let label = label.trim();
+        if label.is_empty() {
+            map.remove("label");
+        } else {
+            map.insert("label".into(), label.into());
+        }
+        map.insert("notes".into(), notes.trim().into());
+    })
+}
+
+/// Remove the notes of the recording a ring slot held before. Call when the slot
+/// is opened for a new one, so they don't end up on the wrong run.
+pub fn clear_slot_notes(rkyv_path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(notes_json_path(rkyv_path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Write the recording's start and end time to `<stem>.notes.json` when the
+/// recorder stops. A label or note added meanwhile is kept, if the notes of an
+/// earlier recording in the same file were cleared at the start
+/// ([`clear_slot_notes`]); otherwise all of them are replaced.
 pub fn save_recording_times(
     rkyv_path: &Path,
     recording_start_utc: &str,
     recording_end_utc: &str,
 ) -> std::io::Result<()> {
-    let stem = rkyv_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("recording");
-    let parent = rkyv_path.parent().unwrap_or(Path::new("."));
-    let payload = RecordingNotesJson {
-        recording_start_utc: recording_start_utc.to_string(),
-        recording_end_utc: recording_end_utc.to_string(),
-        notes: String::new(),
-        fields: HashMap::new(),
-        annotations: Vec::new(),
-    };
-    let json_path = parent.join(format!("{}.notes.json", stem));
-    let json_bytes = serde_json::to_string_pretty(&payload)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
-    std::fs::write(&json_path, json_bytes)?;
-    Ok(())
+    update_notes_json(rkyv_path, |map| {
+        let earlier = map
+            .get("recording_start_utc")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|start| !start.is_empty() && start != recording_start_utc);
+        if earlier {
+            map.clear();
+            map.insert("notes".into(), "".into());
+        }
+        map.insert("recording_start_utc".into(), recording_start_utc.into());
+        map.insert("recording_end_utc".into(), recording_end_utc.into());
+    })
 }
 
 /// Called when recording stops: read acr_notes and acr_<field>, build RecordingNotesJson (with parsed annotations), write <stem>.notes.json, then delete all acr_* files.
@@ -348,6 +412,7 @@ pub fn save_notes_to_json(
     let payload = RecordingNotesJson {
         recording_start_utc: recording_start_utc.to_string(),
         recording_end_utc: recording_end_utc.to_string(),
+        label: None,
         notes: notes_body,
         fields,
         annotations,
@@ -362,4 +427,86 @@ pub fn save_notes_to_json(
     let _ = std::fs::remove_file(notes_path);
     let _ = std::fs::remove_file(notes_dir.join(ELAPSED_FILENAME));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    #[test]
+    fn editing_keeps_every_other_key() {
+        let dir = TestDir::new("notes");
+        let rec = dir.path().join("a.rkyv");
+        let original = serde_json::json!({
+            "recording_start_utc": "2026-11-21T05:15:53Z",
+            "recording_end_utc": "2026-11-21T05:20:53Z",
+            "notes": "old",
+            "fields": {"result": "P1"},
+            "annotations": [{"time_offset_sec": 1.5, "text": "jump", "tag": "good"}],
+            "from_the_future": {"x": [1, 2]},
+        });
+        std::fs::write(notes_json_path(&rec), original.to_string()).unwrap();
+
+        save_label_and_notes(&rec, " Softer rear ", "line 1\nline \"2\"").unwrap();
+        let text = std::fs::read_to_string(notes_json_path(&rec)).unwrap();
+        let mut expected = original;
+        expected["label"] = "Softer rear".into();
+        expected["notes"] = "line 1\nline \"2\"".into();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap(), expected);
+
+        let read = read_notes_json(&rec).unwrap().unwrap();
+        assert_eq!(read.label.as_deref(), Some("Softer rear"));
+        assert_eq!(read.annotations.len(), 1);
+
+        save_label_and_notes(&rec, "", "").unwrap();
+        assert_eq!(read_notes_json(&rec).unwrap().unwrap().label, None);
+        // No temporary file stays behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_missing_file_is_created_and_a_damaged_one_is_kept() {
+        let dir = TestDir::new("notes_new");
+        let rec = dir.path().join("b.rkyv");
+        assert!(read_notes_json(&rec).unwrap().is_none());
+        save_label_and_notes(&rec, "x", "y").unwrap();
+        assert_eq!(read_notes_json(&rec).unwrap().unwrap().notes, "y");
+
+        for bad in ["{ not json", "[1]"] {
+            std::fs::write(notes_json_path(&rec), bad).unwrap();
+            assert!(save_label_and_notes(&rec, "x", "y").is_err());
+            assert_eq!(std::fs::read_to_string(notes_json_path(&rec)).unwrap(), bad);
+        }
+    }
+
+    #[test]
+    fn a_reused_slot_starts_without_the_old_notes_and_keeps_new_ones() {
+        let dir = TestDir::new("notes_slot");
+        let rec = dir.path().join("slot.rkyv");
+        clear_slot_notes(&rec).unwrap();
+        save_label_and_notes(&rec, "Softer rear", "run A").unwrap();
+        save_recording_times(&rec, "2026-01-01T10:00:00Z", "2026-01-01T10:05:00Z").unwrap();
+
+        clear_slot_notes(&rec).unwrap();
+        assert!(read_notes_json(&rec).unwrap().is_none());
+        save_label_and_notes(&rec, "Stiffer rear", "").unwrap();
+        save_recording_times(&rec, "2026-01-02T10:00:00Z", "2026-01-02T10:05:00Z").unwrap();
+        assert_eq!(read_notes_json(&rec).unwrap().unwrap().label.as_deref(), Some("Stiffer rear"));
+    }
+
+    #[test]
+    fn recording_times_keep_new_notes_and_drop_those_of_an_earlier_run() {
+        let dir = TestDir::new("notes_times");
+        let rec = dir.path().join("c.rkyv");
+        save_label_and_notes(&rec, "while driving", "").unwrap();
+        save_recording_times(&rec, "2026-01-01T10:00:00Z", "2026-01-01T10:05:00Z").unwrap();
+        let n = read_notes_json(&rec).unwrap().unwrap();
+        assert_eq!(n.label.as_deref(), Some("while driving"));
+        assert_eq!(n.recording_end_utc, "2026-01-01T10:05:00Z");
+
+        save_recording_times(&rec, "2026-01-02T10:00:00Z", "2026-01-02T10:05:00Z").unwrap();
+        let n = read_notes_json(&rec).unwrap().unwrap();
+        assert_eq!((n.label, n.recording_start_utc.as_str()), (None, "2026-01-02T10:00:00Z"));
+    }
 }
