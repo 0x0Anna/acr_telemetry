@@ -1,9 +1,17 @@
 name: Test
 
+# Branches are tested through their pull request; pushing to one with an open PR used to
+# run everything twice. For a branch without a PR, start it from the Actions tab.
 on:
   push:
-    branches: ['**']
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Runs on main finish, because only they save the build cache.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -17,19 +25,17 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo registry
-        uses: actions/cache@v4
+      # Only main saves: PRs can read its cache, and a cache saved by a branch is of no
+      # use to any other.
+      - name: Cache dependencies
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-test-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-test-
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo test --workspace --locked
