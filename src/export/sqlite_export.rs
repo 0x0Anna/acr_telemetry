@@ -283,8 +283,12 @@ pub fn export_to_sqlite(
         let _ = conn.execute(col, []);
     }
 
-    let dt = 1.0 / sample_rate_hz as f64;
-    let duration_secs = records.len() as f64 * dt;
+    // The real sample rate varies, so times come from the capture clock: the
+    // same scale as the CSV `Time` column and the annotations.
+    let mut timed = records.to_vec();
+    crate::record::ensure_capture_times(&mut timed, sample_rate_hz);
+    let start = timed.first().map_or(0.0, |r| r.capture_time_sec);
+    let duration_secs = timed.last().map_or(0.0, |r| r.capture_time_sec - start);
     let created_at = format_timestamp();
 
     let tx = conn.transaction()?;
@@ -414,8 +418,8 @@ pub fn export_to_sqlite(
 
     let b = |v: bool| if v { 1i32 } else { 0i32 };
 
-    for (i, r) in records.iter().enumerate() {
-        let time_offset = i as f64 * dt;
+    for r in &timed {
+        let time_offset = r.capture_time_sec - start;
         stmt.execute(params![
             recording_id,
             time_offset,
@@ -717,11 +721,13 @@ fn format_timestamp() -> String {
 }
 
 /// Export graphics records to SQLite. Appends to existing recording.
+/// `times`: seconds after the first physics sample, one per record
+/// (`distance::graphics_times`).
 pub fn export_graphics_to_sqlite(
     db_path: impl AsRef<Path>,
     recording_id: i64,
     graphics_records: &[GraphicsRecord],
-    sample_rate_hz: u32,
+    times: &[f64],
 ) -> rusqlite::Result<()> {
     let mut conn = Connection::open(db_path)?;
     for col in [
@@ -731,8 +737,6 @@ pub fn export_graphics_to_sqlite(
     ] {
         let _ = conn.execute(col, []);
     }
-    let dt = 1.0 / sample_rate_hz as f64;
-    
     let tx = conn.transaction()?;
     
     let mut stmt = tx.prepare(
@@ -786,8 +790,7 @@ pub fn export_graphics_to_sqlite(
 
     let b = |x: bool| if x { 1 } else { 0 };
 
-    for (i, r) in graphics_records.iter().enumerate() {
-        let time_offset = i as f64 * dt;
+    for (r, &time_offset) in graphics_records.iter().zip(times) {
         stmt.execute(params![
             recording_id,
             time_offset,
@@ -885,4 +888,36 @@ pub fn export_graphics_to_sqlite(
     drop(stmt);
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::test_support::{minimal_graphics_record, minimal_physics_record};
+    use crate::test_dir::TestDir;
+
+    #[test]
+    fn times_come_from_the_capture_clock() {
+        let dir = TestDir::new("sqlite_times");
+        let db = dir.path().join("t.db");
+        // 100 samples over 2 s; at the nominal 333 Hz it would be 0.3 s.
+        let physics: Vec<PhysicsRecord> = (0..100)
+            .map(|i| {
+                let mut r = minimal_physics_record();
+                r.capture_time_sec = 5.0 + f64::from(i) * 2.0 / 99.0;
+                r
+            })
+            .collect();
+        let id = export_to_sqlite(&db, "a.rkyv", &physics, 333, None, None, None, None).unwrap();
+        let graphics = vec![minimal_graphics_record(); 3];
+        export_graphics_to_sqlite(&db, id, &graphics, &[0.0, 0.5, 1.9]).unwrap();
+
+        let conn = Connection::open(&db).unwrap();
+        let get = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, f64>(0)).unwrap();
+        for sql in ["SELECT duration_secs FROM recordings", "SELECT MAX(time_offset) FROM physics"] {
+            assert!((get(sql) - 2.0).abs() < 1e-9, "{sql}");
+        }
+        assert_eq!(get("SELECT MIN(time_offset) FROM physics"), 0.0);
+        assert_eq!(get("SELECT SUM(time_offset) FROM graphics"), 2.4);
+    }
 }

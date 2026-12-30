@@ -2,6 +2,10 @@
 
 When you use the batch scripts `acr_marker_good.bat` / `acr_marker_bad.bat` / `acr_note_aborted.bat` (or append lines with `[elapsed Ns]` and `#marker TAG#` to `acr_notes`), acr_export reads from `acr_notes` and writes them into `<stem>.notes.json` and the **`annotations`** table. Sync annotations from physics (e.g. `sync_air_temp_gt_0`, `sync_speed_gt_0`) are also stored. Grafana shows all of these on the time axis.
 
+In the "AC Rally full" dashboard, the **Driver annotations** switch shows your markers from this table, without the sync ones. `acr_analysis_export` doesn't read this table: it uses the annotations you draw in Grafana itself.
+
+Recordings exported before times came from the capture clock have markers that are off by up to several seconds. Export those again to a new database to correct them.
+
 ## Annotation table
 
 | Column           | Type   | Description |
