@@ -173,9 +173,13 @@ pub struct PhysicsSummary {
 /// Summarize a physics recording without decoding all of it.
 pub fn summarize_physics(path: impl AsRef<Path>) -> std::io::Result<PhysicsSummary> {
     let path = path.as_ref();
-    let meta = load_sidecar(path)?;
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
+    if file_len == 0 {
+        // The recorder ended before it wrote even the header.
+        return Ok(PhysicsSummary { samples: 0, duration_secs: 0.0, cut_off: false });
+    }
+    let meta = load_sidecar(path)?;
     let mut reader = BufReader::new(file);
     let header = read_file_header(&mut reader, PHYSICS_MAGIC)?;
     let schema = resolve_physics_schema(&header, &meta)?;
@@ -430,7 +434,12 @@ mod tests {
         std::fs::write(&path, &bad).unwrap();
         assert!(read_physics(&path).is_err());
         assert_eq!(summarize_physics(&path).unwrap().samples, 0);
+        // Nothing was written: empty, not damaged. There is still nothing to export.
         std::fs::write(&path, b"").unwrap();
+        let summary = summarize_physics(&path).unwrap();
+        assert!(summary.samples == 0 && !summary.cut_off);
+        assert!(read_physics(&path).is_err());
+        std::fs::write(&path, &good[..8]).unwrap();
         assert!(summarize_physics(&path).is_err());
     }
 

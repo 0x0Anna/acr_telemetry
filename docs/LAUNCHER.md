@@ -28,15 +28,15 @@ Closing the launcher also stops the tools it started, by writing their stop file
 
 One key or button starts and stops: it always does the opposite of the current state.
 
-- **Keyboard:** choose Ctrl, Alt or Shift and a key, then **Set**. It works while the game has the focus.
+- **Keyboard:** choose a key, with Ctrl, Alt or Shift if you like, then **Set**. It works while the game has the focus.
 - **Controller or button box** (Windows only): press **Bind**, then the button.
 
 ## Recordings
 
 - **Delete…** deletes the ticked recordings, or the selected one if none is ticked. The box in the header ticks the whole list. A search unticks what it hides.
-- **Delete empty…** deletes every recording in the folder that has no driving data, also those a search hides. Recordings that are damaged or cut off are not counted as empty.
+- **Delete empty…** deletes every recording in the folder that has no driving data, also those a search hides. A file of 0 bytes counts as empty; recordings that are damaged or cut off do not.
 
-Both ask first. They remove a recording's `.rkyv`, `.graphics.rkyv`, `.json` and `.notes.json`; exported files and database rows stay. Nothing is deleted while `acr_recorder` runs, or if the recording was written to in the last 10 seconds.
+Both ask first. They remove a recording's `.rkyv`, `.graphics.rkyv`, `.json` and `.notes.json`; exported files and database rows stay. Nothing is deleted while `acr_recorder` runs, or if the recording was written to in the last 10 seconds or another program has one of its files open.
 
 ## Setups
 
@@ -47,5 +47,5 @@ Reads `%LOCALAPPDATA%\acr\Saved\SaveGames\CarSetupsDataSaveSlot.sav`; choose the
 ## Settings files
 
 - **`acr_launcher.toml`**: the launcher's own settings, next to the launcher.
-- **`acr_recorder.toml`**: shared with the command line tools. The Record tab changes only its own keys and keeps your comments.
+- **`acr_recorder.toml`**: shared with the command line tools. The Record and Export tabs change only their own keys and keep your comments.
 - **`acr_telemetry_bridge.toml`**: updated when the bridge is started from its tab.

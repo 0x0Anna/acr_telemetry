@@ -111,6 +111,9 @@ fn has_unsaved_notes(window: &AppWindow) -> bool {
 /// Scan the raw folder in the background and show the result.
 fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>, library: &Shared) {
     let folders = Folders::from_config(&state.borrow().config);
+    if !may_show_folder(window, &folders.raw_dir) {
+        return;
+    }
     let scan = {
         let mut l = lock(library);
         l.scans += 1;
@@ -137,6 +140,7 @@ fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>, library: &Shared) 
                 };
             }
             window.set_recordings_scanning(false);
+            drop_stale_question(window, &library);
             show_rows(window, &library);
             // Don't overwrite what the user is typing.
             if selection(&library).is_none() || !has_unsaved_notes(window) {
@@ -150,6 +154,34 @@ fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>, library: &Shared) 
 fn search_changed(window: &AppWindow, library: &Shared) {
     end_delete(window, library);
     show_rows(window, library);
+}
+
+/// Another folder has other recordings, so unsaved notes would be lost.
+fn may_show_folder(window: &AppWindow, folder: &Path) -> bool {
+    let shown = window.get_recordings_folder();
+    if shown.is_empty() || Path::new(shown.as_str()) == folder {
+        return true;
+    }
+    if !has_unsaved_notes(window) {
+        // What it says is about the old folder.
+        window.set_recordings_status("".into());
+        return true;
+    }
+    window.set_recordings_status(
+        "Still showing the old folder: save or revert the notes of this recording, then refresh.".into(),
+    );
+    false
+}
+
+/// A delete question about recordings that are no longer listed is off.
+fn drop_stale_question(window: &AppWindow, library: &Shared) {
+    let stale = {
+        let l = lock(library);
+        l.doomed.iter().any(|d| !l.all.iter().any(|r| r.path == d.path))
+    };
+    if stale {
+        end_delete(window, library);
+    }
 }
 
 fn show_rows(window: &AppWindow, library: &Shared) {
@@ -519,6 +551,38 @@ mod tests {
         assert_eq!(window.get_recordings_delete_question(), "");
         assert!(lock(&library).doomed.is_empty());
         assert_eq!(window.get_recordings_ticked_count(), 1);
+    }
+
+    #[test]
+    fn another_folder_waits_for_unsaved_notes() {
+        let (window, _library) = window_with(&["/raw/a.rkyv".into()]);
+        let (old, new) = (Path::new("/raw"), Path::new("/other"));
+        assert!(may_show_folder(&window, old), "nothing shown yet");
+        window.set_recordings_folder("/raw".into());
+        assert!(may_show_folder(&window, new));
+
+        window.set_recordings_notes("not saved".into());
+        assert!(may_show_folder(&window, old));
+        assert!(!may_show_folder(&window, new));
+        assert!(window.get_recordings_status().starts_with("Still showing the old folder"));
+
+        window.set_recordings_notes("".into());
+        assert!(may_show_folder(&window, new));
+        assert_eq!(window.get_recordings_status(), "");
+    }
+
+    #[test]
+    fn a_question_about_unlisted_recordings_is_dropped() {
+        let (window, library) = window_with(&["/raw/a.rkyv".into()]);
+        doom_all(&library);
+        window.set_recordings_delete_question("Permanently delete a.rkyv?".into());
+        drop_stale_question(&window, &library);
+        assert_ne!(window.get_recordings_delete_question(), "");
+
+        lock(&library).all.clear();
+        drop_stale_question(&window, &library);
+        assert_eq!(window.get_recordings_delete_question(), "");
+        assert!(lock(&library).doomed.is_empty());
     }
 
     #[test]
