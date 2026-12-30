@@ -28,6 +28,8 @@ pub(crate) struct Recording {
     pub(crate) in_database: bool,
     pub(crate) label: String,
     pub(crate) notes: String,
+    /// Nothing was recorded. A file with data that can't be read is not empty.
+    pub(crate) empty: bool,
     /// Why the file or its notes can't be read.
     pub(crate) problem: Option<String>,
 }
@@ -125,8 +127,11 @@ fn read_recording(path: PathBuf, folders: &Folders, in_database: &HashSet<String
     match rkyv_format::summarize_physics(&path) {
         Ok(summary) => {
             r.duration_secs = summary.duration_secs;
-            if summary.samples == 0 {
+            r.empty = summary.samples == 0 && !summary.cut_off;
+            if r.empty {
                 r.problem = Some("Empty: no driving data".into());
+            } else if summary.samples == 0 {
+                r.problem = Some("Cut off: no readable data".into());
             }
         }
         Err(e) => r.problem = Some(format!("Unreadable recording: {e}")),
@@ -281,6 +286,46 @@ pub(crate) fn delete(files: &[PathBuf], now: SystemTime) -> Result<(), String> {
     Err(format!("Deleted {}. Not deleted: {}", deleted.join(", "), left.join(", ")))
 }
 
+/// A recording to delete, with the files the user was asked about.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Doomed {
+    pub(crate) path: PathBuf,
+    pub(crate) files: Vec<PathBuf>,
+    /// Picked because it is empty: keep it if it no longer is.
+    pub(crate) only_if_empty: bool,
+}
+
+/// Delete several recordings, each as [`delete`] does; one that fails doesn't
+/// stop the others. Returns what to tell the user.
+pub(crate) fn delete_all(doomed: &[Doomed], now: SystemTime) -> String {
+    let mut deleted = 0;
+    let mut kept = Vec::new();
+    for d in doomed {
+        let result = if d.only_if_empty && !is_empty(&d.path) {
+            Err("Nothing was deleted: it is not empty any more.".into())
+        } else {
+            delete(&d.files, now)
+        };
+        match result {
+            Ok(()) => deleted += 1,
+            Err(e) => kept.push((file_name(&d.path), e)),
+        }
+    }
+    match (doomed.len(), kept.as_slice()) {
+        (_, []) if deleted == 1 => "Deleted.".into(),
+        (_, []) => format!("Deleted {deleted} recordings."),
+        (1, [(_, e)]) => e.clone(),
+        (all, [(name, e), rest @ ..]) => {
+            let more = if rest.is_empty() { String::new() } else { format!(" (and {} more)", rest.len()) };
+            format!("Deleted {deleted} of {all} recordings. {name}{more}: {e}")
+        }
+    }
+}
+
+fn is_empty(path: &Path) -> bool {
+    rkyv_format::summarize_physics(path).is_ok_and(|s| s.samples == 0 && !s.cut_off)
+}
+
 pub(crate) fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
@@ -334,11 +379,14 @@ mod tests {
         let header = &std::fs::read(&good).unwrap()[..16];
         std::fs::write(dir.path().join("empty.rkyv"), header).unwrap();
         std::fs::copy(dir.path().join("acc_physics_1.json"), dir.path().join("empty.json")).unwrap();
+        // Ends inside the first chunk: there is data, but none that can be read.
+        std::fs::write(dir.path().join("cut.rkyv"), &std::fs::read(&good).unwrap()[..200]).unwrap();
+        std::fs::copy(dir.path().join("acc_physics_1.json"), dir.path().join("cut.json")).unwrap();
         std::fs::write(dir.path().join("other.txt"), b"x").unwrap();
 
         let all = scan(&folders(&dir)).unwrap();
         let find = |name: &str| all.iter().find(|r| r.name() == name).unwrap();
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 5);
         let r = find("acc_physics_1");
         assert_eq!((r.track.as_str(), r.car.as_str()), ("Alsace", "Fabia"));
         assert_eq!((r.label.as_str(), r.notes.as_str()), ("Softer", "understeer"));
@@ -348,6 +396,9 @@ mod tests {
         assert!(find("bare").started.is_some());
         assert!(find("broken").problem.is_some());
         assert!(find("empty").problem.as_deref().unwrap().starts_with("Empty"));
+        assert!(find("cut").problem.as_deref().unwrap().starts_with("Cut off"));
+        let empty: Vec<String> = all.iter().filter(|r| r.empty).map(Recording::name).collect();
+        assert_eq!(empty, ["empty"]);
         // Looking at the database must not create it.
         assert!(!dir.path().join("telemetry.db").exists());
     }
@@ -425,6 +476,31 @@ mod tests {
         for f in others {
             assert!(dir.path().join(f).exists(), "{f}");
         }
+    }
+
+    #[test]
+    fn deleting_several_goes_on_after_a_failure_and_keeps_what_is_not_empty() {
+        let dir = TestDir::new("delete_all");
+        let path = |name: &str| dir.path().join(name);
+        write_recording(&path("driven.rkyv"), None, 1.0).unwrap();
+        for name in ["e1", "e2"] {
+            let header = &std::fs::read(path("driven.rkyv")).unwrap()[..16];
+            std::fs::write(path(&format!("{name}.rkyv")), header).unwrap();
+            std::fs::copy(path("driven.json"), path(&format!("{name}.json"))).unwrap();
+        }
+        let doomed = |name: &str, only_if_empty| {
+            let path = path(name);
+            Doomed { files: files_of(&path), path, only_if_empty }
+        };
+        // Data arrived between the question and the answer.
+        let all = [doomed("driven.rkyv", true), doomed("e1.rkyv", true), doomed("e2.rkyv", true)];
+        let text = delete_all(&all, later());
+        assert!(text.starts_with("Deleted 2 of 3 recordings. driven.rkyv: Nothing was deleted"), "{text}");
+        assert!(path("driven.rkyv").exists() && path("driven.json").exists());
+        assert!(!path("e1.rkyv").exists() && !path("e2.json").exists());
+
+        assert_eq!(delete_all(&[doomed("driven.rkyv", false)], later()), "Deleted.");
+        assert!(!path("driven.rkyv").exists());
     }
 
     #[test]

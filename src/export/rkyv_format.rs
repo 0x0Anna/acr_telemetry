@@ -166,6 +166,8 @@ pub struct PhysicsSummary {
     pub samples: u64,
     /// First to last sample.
     pub duration_secs: f64,
+    /// The file ends in the middle of a chunk, which `samples` leaves out.
+    pub cut_off: bool,
 }
 
 /// Summarize a physics recording without decoding all of it.
@@ -199,8 +201,9 @@ pub fn summarize_physics(path: impl AsRef<Path>) -> std::io::Result<PhysicsSumma
         last = Some(pos);
         pos += 4 + len;
     }
+    let cut_off = pos < file_len;
     let (Some(first), Some(last)) = (first, last) else {
-        return Ok(PhysicsSummary { samples: 0, duration_secs: 0.0 });
+        return Ok(PhysicsSummary { samples: 0, duration_secs: 0.0, cut_off });
     };
 
     let mut ends = Vec::new();
@@ -216,7 +219,7 @@ pub fn summarize_physics(path: impl AsRef<Path>) -> std::io::Result<PhysicsSumma
         [a, b] => (b.capture_time_sec - a.capture_time_sec).max(0.0),
         _ => 0.0,
     };
-    Ok(PhysicsSummary { samples, duration_secs })
+    Ok(PhysicsSummary { samples, duration_secs, cut_off })
 }
 
 /// Load statics from companion JSON (schema v1 or v2).

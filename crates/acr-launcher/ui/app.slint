@@ -131,6 +131,7 @@ component MiniZoomStrip inherits Rectangle {
 
 // One recording (src/recordings_panel.rs). `path` identifies it.
 export struct RecordingRow {
+    ticked: bool,
     path: string,
     date: string,
     track: string,
@@ -171,6 +172,38 @@ component HeaderCell inherits Cell {
     font-weight: 700;
     TouchArea {
         mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A small tick box for table rows. Unlike CheckBox it only shows `ticked`, so
+// the list stays in charge of the state.
+component TickBox inherits Rectangle {
+    in property <bool> ticked: false;
+    in property <string> label;
+    callback clicked();
+    width: 20px;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.ticked;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.ticked ? #4a90d9 : #808080;
+        background: root.ticked ? #4a90d9 : transparent;
+        if root.ticked: Text {
+            text: "✓";
+            color: white;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
         clicked => { root.clicked(); }
     }
 }
@@ -454,6 +487,10 @@ export component AppWindow inherits Window {
     in property <[RecordingRow]> recordings-rows;
     in property <string> recordings-folder: "";
     in property <string> recordings-count: "";
+    in property <int> recordings-ticked-count: 0;
+    in property <string> recordings-ticked-size: "";
+    // All empty recordings in the folder, also those a search hides.
+    in property <int> recordings-empty-count: 0;
     in property <bool> recordings-scanning: false;
     in-out property <string> recordings-search: "";
     in-out property <string> recordings-sort: "date";
@@ -481,7 +518,13 @@ export component AppWindow inherits Window {
     // true = SQLite, false = CSV + LD.
     callback recordings-export(bool);
     callback recordings-open-in-sde();
+    // Path of the row whose tick box was clicked.
+    callback recordings-tick(string);
+    // Tick (true) or untick every row in the list.
+    callback recordings-tick-all(bool);
+    // The ticked recordings, or the selected one if none is ticked.
     callback recordings-delete();
+    callback recordings-delete-empty();
     callback recordings-delete-confirm();
     callback recordings-delete-cancel();
 
@@ -736,6 +779,11 @@ export component AppWindow inherits Window {
                         padding-left: 6px;
                         padding-right: 6px;
                         spacing: 8px;
+                        TickBox {
+                            label: "Tick all";
+                            ticked: root.recordings-rows.length > 0 && root.recordings-ticked-count == root.recordings-rows.length;
+                            clicked => { root.recordings-tick-all(!self.ticked); }
+                        }
                         for column in [
                             { id: "date", title: "Date", share: 3 },
                             { id: "track", title: "Track", share: 3 },
@@ -764,6 +812,11 @@ export component AppWindow inherits Window {
                                 padding-left: 6px;
                                 padding-right: 6px;
                                 spacing: 8px;
+                                TickBox {
+                                    label: "Tick " + rec.date + " " + rec.track;
+                                    ticked: rec.ticked;
+                                    clicked => { root.recordings-tick(rec.path); }
+                                }
                                 Cell { share: 3; text: rec.date; }
                                 Cell { share: 3; text: rec.track; }
                                 Cell { share: 3; text: rec.car; }
@@ -793,9 +846,14 @@ export component AppWindow inherits Window {
                             clicked => { root.recordings-export(true); }
                         }
                         Button {
-                            text: "Delete…";
-                            enabled: root.recordings-selected != "" && !root.recordings-busy && root.recordings-delete-question == "";
+                            text: root.recordings-ticked-count > 0 ? "Delete " + root.recordings-ticked-count + " (" + root.recordings-ticked-size + ")…" : "Delete…";
+                            enabled: (root.recordings-ticked-count > 0 || root.recordings-selected != "") && !root.recordings-busy && root.recordings-delete-question == "";
                             clicked => { root.recordings-delete(); }
+                        }
+                        Button {
+                            text: "Delete empty (" + root.recordings-empty-count + ")…";
+                            enabled: root.recordings-empty-count > 0 && !root.recordings-busy && root.recordings-delete-question == "";
+                            clicked => { root.recordings-delete-empty(); }
                         }
                     }
                     if root.recordings-delete-question != "": HorizontalLayout {

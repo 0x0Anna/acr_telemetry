@@ -10,7 +10,7 @@ Keep `acr_launcher.exe` in the same folder as the other tools. Build it with `ca
 |---|---|
 | Status | Shows whether the game runs, and starts it |
 | Record | Starts and stops `acr_recorder`, and edits its settings |
-| Recordings | Lists recordings: search, sort, label, notes, export, delete, open in Shakedown Engineer |
+| Recordings | Lists recordings: search, sort, label, notes, export, delete one or several, open in Shakedown Engineer |
 | Export | Runs `acr_export` to CSV or SQLite |
 | Hotkeys | Binds a key or controller button to recording and to Track Match |
 | Track Match | Runs `acr_track_match`, live or on a recording |
@@ -33,7 +33,10 @@ One key or button starts and stops: it always does the opposite of the current s
 
 ## Recordings
 
-Deleting removes the recording's `.rkyv`, `.graphics.rkyv`, `.json` and `.notes.json`. Exported files and database rows stay. A recording written to in the last 10 seconds is not deleted, but one that `acr_recorder` started outside the launcher holds open while idle in the menu is not detected.
+- **Delete…** deletes the ticked recordings, or the selected one if none is ticked. The box in the header ticks the whole list. A search unticks what it hides.
+- **Delete empty…** deletes every recording in the folder that has no driving data, also those a search hides. Recordings that are damaged or cut off are not counted as empty.
+
+Both ask first. They remove a recording's `.rkyv`, `.graphics.rkyv`, `.json` and `.notes.json`; exported files and database rows stay. Nothing is deleted while `acr_recorder` runs, or if the recording was written to in the last 10 seconds.
 
 ## Setups
 
