@@ -54,7 +54,7 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
     }
 
     on!(on_recordings_refresh, |window, state, library| refresh(window, state, library));
-    on!(on_recordings_view_changed, |window, _state, library| show_rows(window, library));
+    on!(on_recordings_view_changed, |window, _state, library| search_changed(window, library));
     on!(on_recordings_sort_by, |window, _state, library, column| {
         // The same column again reverses; dates start with the newest.
         let descending = if window.get_recordings_sort() == column {
@@ -144,6 +144,12 @@ fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>, library: &Shared) 
             }
         },
     );
+}
+
+/// A search unticks what it hides, so a question about those is off.
+fn search_changed(window: &AppWindow, library: &Shared) {
+    end_delete(window, library);
+    show_rows(window, library);
 }
 
 fn show_rows(window: &AppWindow, library: &Shared) {
@@ -422,12 +428,7 @@ fn end_delete(window: &AppWindow, library: &Shared) {
 
 /// Second step: delete exactly what was named.
 fn delete(window: &AppWindow, library: &Shared) {
-    let (doomed, selected_goes) = {
-        let mut l = lock(library);
-        let doomed = std::mem::take(&mut l.doomed);
-        let selected_goes = doomed.iter().any(|d| l.selected.as_ref() == Some(&d.path));
-        (doomed, selected_goes)
-    };
+    let doomed = std::mem::take(&mut lock(library).doomed);
     window.set_recordings_delete_question("".into());
     if doomed.is_empty() {
         return;
@@ -436,23 +437,31 @@ fn delete(window: &AppWindow, library: &Shared) {
         window.set_recordings_status(reason.into());
         return;
     }
-    if selected_goes {
-        // Its unsaved notes go with it. Those of another recording stay.
-        window.invoke_recordings_revert_notes();
-    }
+    let library = library.clone();
     background::run(
         window,
         move || recordings::delete_all(&doomed, SystemTime::now()),
-        |window, text| {
+        move |window, text| {
             window.set_recordings_status(text.into());
+            drop_notes_of_deleted(window, &library);
             window.invoke_recordings_refresh();
         },
     );
 }
 
+/// Unsaved notes go with their recording, but stay if it could not be deleted.
+fn drop_notes_of_deleted(window: &AppWindow, library: &Shared) {
+    let gone = lock(library).selected.as_ref().is_some_and(|path| !path.exists());
+    if gone {
+        lock(library).selected = None;
+        show_selection(window, library);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use acr_recorder::test_dir::TestDir;
 
     fn doomed(r: &Recording) -> Doomed {
         let files = vec![r.path.clone(), r.path.with_extension("json")];
@@ -480,6 +489,59 @@ mod tests {
         let files: Vec<Doomed> = all.iter().map(doomed).collect();
         let q = delete_question(&picked, &files, true);
         assert!(q.contains("5 empty recordings (5.0 MB)? 1 of them with a label or notes. r1, r2, r3 and 2 more."), "{q}");
+    }
+
+    /// A window without a display, showing `files` as recordings.
+    fn window_with(files: &[PathBuf]) -> (AppWindow, Shared) {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let library = Shared::default();
+        lock(&library).all =
+            files.iter().map(|path| Recording { path: path.clone(), ..Recording::default() }).collect();
+        show_rows(&window, &library);
+        (window, library)
+    }
+
+    fn doom_all(library: &Shared) {
+        let mut l = lock(library);
+        l.doomed = l.all.iter().map(doomed).collect();
+    }
+
+    #[test]
+    fn a_search_calls_off_the_delete_question() {
+        let (window, library) = window_with(&["/raw/a.rkyv".into(), "/raw/b.rkyv".into()]);
+        tick_all(&window, &library, true);
+        doom_all(&library);
+        window.set_recordings_delete_question("Permanently delete 2 recordings?".into());
+
+        window.set_recordings_search("b".into());
+        search_changed(&window, &library);
+        assert_eq!(window.get_recordings_delete_question(), "");
+        assert!(lock(&library).doomed.is_empty());
+        assert_eq!(window.get_recordings_ticked_count(), 1);
+    }
+
+    #[test]
+    fn unsaved_notes_stay_until_their_recording_is_gone() {
+        let dir = TestDir::new("panel_unsaved_notes");
+        let path = dir.path().join("a.rkyv");
+        std::fs::write(&path, b"x").unwrap();
+        let (window, library) = window_with(std::slice::from_ref(&path));
+        lock(&library).selected = Some(path.clone());
+        show_selection(&window, &library);
+        window.set_recordings_notes("not saved".into());
+
+        // Just written, so this delete is refused and the recording stays.
+        doom_all(&library);
+        delete(&window, &library);
+        assert_eq!(window.get_recordings_notes(), "not saved");
+        drop_notes_of_deleted(&window, &library);
+        assert_eq!(window.get_recordings_notes(), "not saved");
+
+        std::fs::remove_file(&path).unwrap();
+        drop_notes_of_deleted(&window, &library);
+        assert_eq!(window.get_recordings_notes(), "");
+        assert_eq!(window.get_recordings_selected(), "");
     }
 
     #[test]
