@@ -1,12 +1,15 @@
 //! Pre-recorded pacenote clips on a background playback queue.
 
+#[cfg(windows)]
 use std::fs::File;
+#[cfg(windows)]
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+#[cfg(windows)]
 use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -123,6 +126,7 @@ enum PlayItem {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct PlaybackRequest {
     tokens: Vec<String>,
     urgency: u8,
@@ -169,6 +173,7 @@ pub fn conflict_lead_advance_sec(
     (required_before_next - time_to_next_callout_sec).max(0.0)
 }
 
+#[cfg(windows)]
 fn playback_worker(rx: mpsc::Receiver<PlaybackRequest>, voice_dir: PathBuf, volume: f32) {
     let Ok((_stream, handle)) = OutputStream::try_default() else {
         eprintln!("pacenote voice: no audio output device");
@@ -209,6 +214,11 @@ fn playback_worker(rx: mpsc::Receiver<PlaybackRequest>, voice_dir: PathBuf, volu
     }
 }
 
+#[cfg(not(windows))]
+fn playback_worker(_rx: mpsc::Receiver<PlaybackRequest>, _voice_dir: PathBuf, _volume: f32) {
+    eprintln!("pacenote voice: sound plays on Windows only");
+}
+
 fn estimate_tokens_duration_sec(voice_dir: &Path, tokens: &[String]) -> f64 {
     resolve_playback_items(voice_dir, tokens)
         .iter()
@@ -219,6 +229,7 @@ fn estimate_tokens_duration_sec(voice_dir: &Path, tokens: &[String]) -> f64 {
         .sum()
 }
 
+#[cfg(windows)]
 fn clip_duration_sec(path: &Path) -> f64 {
     let Ok(file) = File::open(path) else {
         return 0.0;
@@ -230,6 +241,13 @@ fn clip_duration_sec(path: &Path) -> f64 {
         .total_duration()
         .map(|duration| duration.as_secs_f64())
         .unwrap_or(0.0)
+}
+
+#[cfg(not(windows))]
+fn clip_duration_sec(path: &Path) -> f64 {
+    hound::WavReader::open(path).map_or(0.0, |clip| {
+        f64::from(clip.duration()) / f64::from(clip.spec().sample_rate)
+    })
 }
 
 fn resolve_playback_items(voice_dir: &Path, tokens: &[String]) -> Vec<PlayItem> {
@@ -279,6 +297,15 @@ fn pause_duration(token: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn clip_duration_is_read_without_the_sound_library() {
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/split_sounds/good.wav");
+        let seconds = clip_duration_sec(&clip);
+        assert!((0.05..30.0).contains(&seconds), "{seconds}");
+        assert_eq!(clip_duration_sec(Path::new("missing.wav")), 0.0);
+    }
 
     #[test]
     fn conflict_lead_advance_requests_extra_time() {

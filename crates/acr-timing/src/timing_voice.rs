@@ -1,13 +1,18 @@
 //! Pre-recorded WAV clips for slower-sector blame hints (`<voice_dir>/<Token>.wav`).
 
+#[cfg(windows)]
 use std::fs::File;
+#[cfg(windows)]
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
 
 use acc_shared_memory_rs::datatypes::Vector3f;
+#[cfg(windows)]
 use rodio::{Decoder, OutputStream, Sink, Source};
 use serde::Deserialize;
 
@@ -200,6 +205,7 @@ impl CopilotCrashVoiceState {
 }
 
 #[derive(Debug, Clone)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct PlaybackRequest {
     tokens: Vec<String>,
 }
@@ -223,6 +229,7 @@ impl TimingVoicePlayer {
     }
 }
 
+#[cfg(windows)]
 fn playback_worker(rx: mpsc::Receiver<PlaybackRequest>, voice_dir: PathBuf, volume: f32) {
     let Ok((_stream, handle)) = OutputStream::try_default() else {
         eprintln!("timing voice: no audio output device");
@@ -251,6 +258,12 @@ fn playback_worker(rx: mpsc::Receiver<PlaybackRequest>, voice_dir: PathBuf, volu
     }
 }
 
+#[cfg(not(windows))]
+fn playback_worker(_rx: mpsc::Receiver<PlaybackRequest>, _voice_dir: PathBuf, _volume: f32) {
+    eprintln!("timing voice: sound plays on Windows only");
+}
+
+#[cfg(windows)]
 fn find_clip(voice_dir: &Path, token: &str) -> Option<PathBuf> {
     let direct = voice_dir.join(format!("{token}.wav"));
     if direct.is_file() {

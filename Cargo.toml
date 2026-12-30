@@ -124,7 +124,6 @@ toml = "0.8"
 dirs = "5.0"
 tiny_http = "0.12"
 shapefile = "0.8.0"
-rodio = { version = "0.19", default-features = false, features = ["wav"] }
 
 [dev-dependencies]
 acr_recorder = { path = ".", features = ["test-support"] }
@@ -139,3 +138,11 @@ winapi = { version = "0.3", features = [
     "errhandlingapi",
     "winuser",
 ] }
+
+[profile.dev]
+# Keeps the build folder smaller. Backtraces keep file and line, but a debugger cannot show
+# variables: for that, build with CARGO_PROFILE_DEV_DEBUG=full.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
