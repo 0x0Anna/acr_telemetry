@@ -19,7 +19,6 @@ chrono = "0.4"
 toml = "0.8"
 shapefile = "0.8.0"
 dirs = "5.0"
-ctrlc = "3.4"
 
 [target.'cfg(windows)'.dependencies]
 # Sound is Windows-only, like the game: on Linux it would need the ALSA headers.

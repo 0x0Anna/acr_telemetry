@@ -211,7 +211,6 @@ dependencies = [
  "acr_telemetry",
  "acr_timing_store",
  "chrono",
- "ctrlc",
  "dirs",
  "hound",
  "rodio",
@@ -244,17 +243,14 @@ name = "acr_timing_protocol"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
 ]
 
 [[package]]
 name = "acr_timing_store"
 version = "0.1.0"
 dependencies = [
- "acr_timing_protocol",
  "chrono",
  "rusqlite",
- "serde",
 ]
 
 [[package]]

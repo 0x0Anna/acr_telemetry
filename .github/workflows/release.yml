@@ -12,26 +12,17 @@ jobs:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
+      # No cache: one saved by a tag is not visible to other tags.
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
       - name: Build release binaries
         run: >
-          cargo build --release --features acr_timing_bin
+          cargo build --release --locked --features acr_timing_bin
           --bin acr_recorder --bin acr_export --bin acr_motec
           --bin acr_telemetry_bridge --bin acr_analysis_export
           --bin acr_track_match --bin acr_timing --bin acr_rtss_osd
@@ -39,7 +30,7 @@ jobs:
           --bin acr_plot_recording
 
       - name: Build launcher (separate crate, no acr_timing_bin feature)
-        run: cargo build --release -p acr_launcher --bin acr_launcher
+        run: cargo build --release --locked -p acr_launcher --bin acr_launcher
 
       - name: Install Inno Setup
         run: choco install innosetup -y
@@ -60,7 +51,7 @@ jobs:
           Compress-Archive -Path docs\*.md -DestinationPath "acr-$tag-docs.zip"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             acr-${{ github.ref_name }}-windows-x86_64.zip
