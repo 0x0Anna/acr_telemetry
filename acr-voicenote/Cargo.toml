@@ -32,3 +32,6 @@ dirs = "5.0"
 [[bin]]
 name = "acr_voicenote"
 path = "src/main.rs"
+
+# Built on its own, with its own lock file.
+[workspace]
