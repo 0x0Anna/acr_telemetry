@@ -10,6 +10,8 @@ members = [
     "crates/acr-timing-presenter",
     "crates/acr-launcher",
 ]
+# Plain `cargo build` builds the recorder and the launcher (a root package alone would skip the launcher).
+default-members = [".", "crates/acr-launcher"]
 resolver = "2"
 
 [package]
