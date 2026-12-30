@@ -52,6 +52,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Weak};
 
+use crate::chime::{self, Chime};
 use crate::{AppState, AppWindow};
 
 /// `gilrs::Button`, which only the Windows build has: a config file with
@@ -127,6 +128,11 @@ impl Target {
             (Target::TrackMatch, false) => window.invoke_track_match_start(),
             (Target::TrackMatch, true) => window.invoke_track_match_stop(),
         }
+        // Nothing was launched (no reference files, settings not saved, ...). The
+        // reason is only on the target's tab. Later failures chime at the exit.
+        if !running && !self.is_running(window) {
+            Chime::Failed.play();
+        }
     }
 }
 
@@ -146,6 +152,9 @@ pub(crate) struct HotkeyFileConfig {
     track_match_key: Option<String>,
     #[serde(default)]
     track_match_button: Option<ButtonBindingCfg>,
+    /// No tones when recording or Track Match starts or stops.
+    #[serde(default)]
+    mute_chimes: bool,
 }
 
 impl HotkeyFileConfig {
@@ -233,6 +242,19 @@ pub(crate) fn init(window: &AppWindow, _state: Rc<RefCell<AppState>>) {
     }
 
     sync_ui(window, &file_cfg.borrow());
+
+    let muted = file_cfg.borrow().mute_chimes;
+    chime::set_muted(muted);
+    window.set_hotkeys_chimes(!muted);
+    {
+        let file_cfg = file_cfg.clone();
+        window.on_hotkeys_chimes_toggled(move |on| {
+            chime::set_muted(!on);
+            let mut cfg = file_cfg.borrow_mut();
+            cfg.mute_chimes = !on;
+            save_bindings(&cfg);
+        });
+    }
 
     for target in Target::ALL {
         // --- Set/Clear keyboard binding ---
