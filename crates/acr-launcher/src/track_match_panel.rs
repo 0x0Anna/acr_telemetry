@@ -25,6 +25,7 @@ use std::rc::Rc;
 
 use slint::{ComponentHandle, Weak};
 
+use crate::chime::{RunChime, Tool};
 use crate::process;
 use crate::status_pill::{StatusTracker, Update};
 use crate::{AppState, AppWindow};
@@ -239,15 +240,20 @@ fn start_live(window: &AppWindow, refs_arg: String) {
     let window_weak = window.as_weak();
     std::thread::spawn(move || {
         let mut tracker = StatusTracker::new(legacy_status);
+        let mut chime = RunChime::new(Tool::TrackMatch);
         let result = process::wait_for_output(child, |is_stderr, line| {
             let window_weak = window_weak.clone();
             let update = tracker.observe(is_stderr, line);
+            if let Some(chime) = chime.observe(&update) {
+                chime.play();
+            }
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(window) = window_weak.upgrade() {
                     apply_status(&window, update);
                 }
             });
         });
+        chime.exited(result.exit_code).play();
 
         let window_weak = window_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {

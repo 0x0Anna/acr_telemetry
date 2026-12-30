@@ -319,6 +319,8 @@ export component AppWindow inherits Window {
 
     in-out property <string> hotkeys-listening-text: "";
     in-out property <string> hotkeys-status-text: "";
+    in-out property <bool> hotkeys-chimes: true;
+    callback hotkeys-chimes-toggled(bool);
 
     callback hotkeys-set-recording-key();
     callback hotkeys-clear-recording-key();
@@ -1103,6 +1105,12 @@ export component AppWindow inherits Window {
                                 text: "Clear";
                                 clicked => { root.hotkeys-clear-track-match-button(); }
                             }
+                        }
+
+                        CheckBox {
+                            text: "Play a tone when recording or Track Match starts, stops or fails (Windows)";
+                            checked <=> root.hotkeys-chimes;
+                            toggled => { root.hotkeys-chimes-toggled(self.checked); }
                         }
 
                         Text {

@@ -24,6 +24,7 @@ use slint::ComponentHandle;
 
 pub mod analysis_export_panel;
 mod background;
+mod chime;
 pub mod export_panel;
 pub mod grip_estimator_panel;
 pub mod hotkeys;

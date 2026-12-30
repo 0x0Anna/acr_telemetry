@@ -122,6 +122,13 @@ pub fn parse_car_setups(path: &Path) -> Result<CarSetupsSave, String> {
     parse_car_setups_bytes(&fs::read(path).map_err(read_error)?)
 }
 
+/// Size of a car with an empty id and no setups.
+const MIN_CAR_BYTES: usize = 4 + 4;
+/// Size of a setup with empty strings, no surface and no entries (see `read_setup`).
+const MIN_SETUP_BYTES: usize = 9 + 2 * 4 + 8 + 3 * 4 + 4 + 8 + 4;
+/// Size of an entry with an empty key and value.
+const MIN_ENTRY_BYTES: usize = 4 + 4;
+
 const NOT_A_SETUP_SAVE: &str = "not an AC Rally car setup save";
 
 fn parse_car_setups_bytes(bytes: &[u8]) -> Result<CarSetupsSave, String> {
@@ -138,12 +145,13 @@ fn parse_car_setups_bytes(bytes: &[u8]) -> Result<CarSetupsSave, String> {
         pos: start + needle.len(),
     };
     r.skip(8)?; // two opaque u32s
-    let car_count = r.count(4)?;
-    let mut cars = Vec::with_capacity(car_count);
+    let car_count = r.count(MIN_CAR_BYTES)?;
+    // The lists grow as items are read: a count from the file reserves no memory.
+    let mut cars = Vec::new();
     for _ in 0..car_count {
         let car_id = r.fstring()?;
-        let setup_count = r.count(1)?;
-        let mut setups = Vec::with_capacity(setup_count);
+        let setup_count = r.count(MIN_SETUP_BYTES)?;
+        let mut setups = Vec::new();
         for _ in 0..setup_count {
             setups.push(read_setup(&mut r)?);
         }
@@ -166,8 +174,8 @@ fn read_setup(r: &mut Reader<'_>) -> Result<SavedSetup, String> {
         Some(r.fstring()?)
     };
     r.skip(8)?;
-    let entry_count = r.count(8)?;
-    let mut entries = Vec::with_capacity(entry_count);
+    let entry_count = r.count(MIN_ENTRY_BYTES)?;
+    let mut entries = Vec::new();
     for _ in 0..entry_count {
         entries.push((r.fstring()?, r.fstring()?));
     }
@@ -234,8 +242,7 @@ impl Reader<'_> {
     }
 
     /// A count of items that each occupy at least `min_item_bytes`. Rejects
-    /// counts the remaining bytes could not possibly hold, so a corrupt
-    /// count cannot trigger a huge allocation.
+    /// counts the remaining bytes could not possibly hold.
     fn count(&mut self, min_item_bytes: usize) -> Result<usize, String> {
         let n = self.u32()? as usize;
         let remaining = self.bytes.len().saturating_sub(self.pos);
@@ -401,5 +408,20 @@ mod tests {
         let at = find(&bytes, &fstring(PAYLOAD_TYPE)).unwrap() + fstring(PAYLOAD_TYPE).len() + 8;
         bytes[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(parse_car_setups_bytes(&bytes).unwrap_err().contains("ends early"));
+    }
+
+    #[test]
+    fn a_setup_count_must_fit_the_smallest_setup() {
+        let mut bytes = build(&[("SkodaFabiaRSRally2", vec![])]);
+        let count_at = bytes.len() - 4;
+        bytes.extend([0; MIN_SETUP_BYTES]);
+        let mut parse = |count: u32| {
+            bytes[count_at..count_at + 4].copy_from_slice(&count.to_le_bytes());
+            parse_car_setups_bytes(&bytes)
+        };
+        assert_eq!(parse(1).unwrap().cars[0].setups.len(), 1);
+        // Refused at the count itself, before any setup is read.
+        let refused_at = format!("(at byte {})", count_at + 4);
+        assert!(parse(2).unwrap_err().contains(&refused_at));
     }
 }

@@ -27,7 +27,7 @@ acr_recorder = { path = "../..", features = ["test-support"] }
 [target.'cfg(windows)'.dependencies]
 # Windows-only, like the game: on Linux it would need the udev headers.
 gilrs = "0.11.2"
-winapi = { version = "0.3", features = ["tlhelp32", "handleapi", "minwindef"] }
+winapi = { version = "0.3", features = ["tlhelp32", "handleapi", "minwindef", "playsoundapi"] }
 
 [build-dependencies]
 slint-build = "1.17"
