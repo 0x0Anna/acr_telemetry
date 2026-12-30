@@ -1,7 +1,7 @@
 //! High-rate physics recorder using rkyv.
 
 use std::io::{BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::record::{GraphicsRecord, PhysicsRecord, StaticsRecord};
@@ -151,6 +151,21 @@ impl Drop for Recorder {
         let _ = self.flush();
         let _ = self.flush_graphics();
     }
+}
+
+/// The existing files that make up one recording: physics, graphics, format
+/// sidecar and notes. Exports and database rows are not part of it.
+pub fn recording_files(recording: &Path) -> Vec<PathBuf> {
+    ["rkyv", "graphics.rkyv", "json", "notes.json"]
+        .iter()
+        .map(|ext| {
+            let mut name = recording.file_stem().unwrap_or_default().to_os_string();
+            name.push(".");
+            name.push(ext);
+            recording.with_file_name(name)
+        })
+        .filter(|p| p.is_file())
+        .collect()
 }
 
 /// Sleep duration when waiting for new data (short to not miss 333 Hz updates).

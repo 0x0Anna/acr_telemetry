@@ -11,6 +11,7 @@ pub mod record;
 pub mod recorder;
 pub mod motec_live;
 pub mod recording_position;
+pub mod stage_run;
 pub mod status;
 pub mod track_match_app;
 pub mod utc_time;

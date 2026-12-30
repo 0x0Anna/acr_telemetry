@@ -279,6 +279,9 @@ export component AppWindow inherits Window {
     in-out property <string> recorder-raw-output-dir: "";
     in-out property <string> recorder-notes-dir: "";
     in-out property <bool> recorder-record-graphics: true;
+    in-out property <bool> recorder-auto-stage: false;
+    in-out property <bool> recorder-save-incomplete: true;
+    in-out property <string> recorder-retention-days: "0";
     in-out property <bool> recorder-ring-mode: false;
     in-out property <string> recorder-ring-slots: "8";
     in-out property <string> recorder-ring-prefix: "acc_ring";
@@ -646,8 +649,37 @@ export component AppWindow inherits Window {
                             }
                             CheckBox {
                                 text: "Ring mode";
+                                enabled: !root.recorder-auto-stage || root.recorder-motec-mode;
                                 checked <=> root.recorder-ring-mode;
                             }
+                        }
+
+                        HorizontalBox {
+                            alignment: start;
+                            CheckBox {
+                                text: "Record every stage automatically";
+                                enabled: !root.recorder-motec-mode;
+                                checked <=> root.recorder-auto-stage;
+                            }
+                            CheckBox {
+                                text: "Save incomplete runs";
+                                enabled: root.recorder-auto-stage && !root.recorder-motec-mode;
+                                checked <=> root.recorder-save-incomplete;
+                            }
+                            Text {
+                                text: "Days to keep (0 = always):";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                enabled: root.recorder-auto-stage && !root.recorder-motec-mode;
+                                text <=> root.recorder-retention-days;
+                                width: 60px;
+                            }
+                        }
+                        Text {
+                            text: "Automatic: one file per stage run, until you press Stop. Recording also starts with the launcher. After the days to keep, automatic recordings without a label or notes are deleted.";
+                            wrap: word-wrap;
+                            font-size: 11px;
                         }
 
                         HorizontalBox {

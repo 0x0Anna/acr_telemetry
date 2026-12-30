@@ -14,6 +14,8 @@ pub(crate) struct Update {
     pub(crate) pill: Option<String>,
     /// A problem to show below the pill.
     pub(crate) problem: Option<String>,
+    /// A recording was completed; there may be more to come.
+    pub(crate) saved: bool,
     /// Line to append to the log.
     pub(crate) log: Option<String>,
 }
@@ -74,12 +76,13 @@ fn from_status(status: &StatusLine) -> Update {
         State::Stopping => "Stopping…".into(),
         State::Stopped => "Stopped".into(),
         State::Error => "Failed".into(),
-        State::Warning | State::Unknown => String::new(),
+        State::Saved | State::Warning | State::Unknown => String::new(),
     };
     let is_problem = matches!(status.state, State::Warning | State::Error);
     Update {
         pill: (!pill.is_empty()).then_some(pill),
         problem: is_problem.then(|| status.message.clone()),
+        saved: status.state == State::Saved,
         log: None,
     }
 }
@@ -124,6 +127,12 @@ mod tests {
         let u = t.observe(false, &json("error", r#","message":"no game""#));
         assert_eq!((u.pill.as_deref(), u.problem.as_deref()), (Some("Failed"), Some("no game")));
         assert_eq!(t.observe(false, &json("dancing", "")), Update::default());
+    }
+
+    #[test]
+    fn a_saved_run_leaves_the_pill_alone() {
+        let u = StatusTracker::new(legacy).observe(false, &json("saved", r#","data":{"file":"a.rkyv"}"#));
+        assert_eq!(u, Update { saved: true, ..Update::default() });
     }
 
     #[test]

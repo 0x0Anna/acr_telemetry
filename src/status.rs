@@ -36,6 +36,8 @@ pub enum State {
     Idle,
     /// Samples are being written.
     Recording,
+    /// A recording file was completed. Not a state change.
+    Saved,
     /// A server or live loop is up.
     Running,
     /// A stage run is armed and will be timed.

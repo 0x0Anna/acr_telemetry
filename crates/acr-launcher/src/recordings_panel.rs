@@ -263,6 +263,7 @@ fn row(r: &Recording) -> RecordingRow {
         label: match (&r.problem, r.label.is_empty()) {
             (Some(problem), _) => format!("⚠ {problem}"),
             (None, false) => r.label.clone(),
+            (None, true) if r.notes.is_empty() && r.incomplete => recordings::INCOMPLETE.to_string(),
             (None, true) => r.notes.lines().next().unwrap_or_default().to_string(),
         }
         .into(),

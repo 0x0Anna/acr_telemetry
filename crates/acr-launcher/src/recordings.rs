@@ -8,10 +8,14 @@ use std::time::{Duration, SystemTime};
 
 use acr_recorder::export::{rkyv_format, sqlite_export};
 use acr_recorder::notes;
+use acr_recorder::stage_run::StageResult;
 use chrono::{DateTime, Local, Utc};
 
 /// A recording written to more recently than this may still be in progress.
 const IN_USE_WINDOW: Duration = Duration::from_secs(10);
+
+/// Shown in the list for a recording without a label or notes; also found by the search.
+pub(crate) const INCOMPLETE: &str = "Incomplete run";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Recording {
@@ -28,6 +32,8 @@ pub(crate) struct Recording {
     pub(crate) in_database: bool,
     pub(crate) label: String,
     pub(crate) notes: String,
+    /// An automatic stage run that ended before the end of the stage.
+    pub(crate) incomplete: bool,
     /// Nothing was recorded. A file with data that can't be read is not empty.
     pub(crate) empty: bool,
     /// Why the file or its notes can't be read.
@@ -63,6 +69,7 @@ impl Recording {
             self.car.clone(),
             self.label.clone(),
             self.notes.clone(),
+            if self.incomplete { INCOMPLETE.into() } else { String::new() },
         ]
         .join("\n")
         .to_lowercase();
@@ -145,6 +152,7 @@ fn read_recording(path: PathBuf, folders: &Folders, in_database: &HashSet<String
         Ok(Some(n)) => {
             r.label = n.label.unwrap_or_default();
             r.notes = n.notes;
+            r.incomplete = n.stage_result.as_deref() == Some(StageResult::Incomplete.as_str());
             start = n.recording_start_utc;
         }
         Ok(None) => {}
@@ -242,20 +250,7 @@ pub(crate) fn select<'a>(
     shown
 }
 
-/// The existing files that make up one recording: physics, graphics, format
-/// sidecar and notes. Exports and database rows are not part of it.
-pub(crate) fn files_of(recording: &Path) -> Vec<PathBuf> {
-    ["rkyv", "graphics.rkyv", "json", "notes.json"]
-        .iter()
-        .map(|ext| {
-            let mut name = recording.file_stem().unwrap_or_default().to_os_string();
-            name.push(".");
-            name.push(ext);
-            recording.with_file_name(name)
-        })
-        .filter(|p| p.is_file())
-        .collect()
-}
+pub(crate) use acr_recorder::recorder::recording_files as files_of;
 
 /// Delete exactly `files`, a list from [`files_of`] that the user confirmed.
 /// Nothing is deleted if another program has one of them open, or if the physics
@@ -474,6 +469,9 @@ mod tests {
         assert_eq!(names("", SortKey::Track, false), ["c", "a", "b"]);
         assert_eq!(names("", SortKey::Track, true), ["b", "c", "a"]);
         assert_eq!(names("fabia WET", SortKey::Date, true), ["b"]);
+        all[2].incomplete = true;
+        let names = |q: &str, k, d| -> Vec<String> { select(&all, q, k, d).iter().map(|r| r.name()).collect() };
+        assert_eq!(names("incomplete", SortKey::Date, true), ["c"]);
         assert!(names("fabia dry", SortKey::Date, true).is_empty());
         for key in ["date", "track", "car", "duration", "size", "exported", "label"] {
             assert!(SortKey::from_name(key).is_some());

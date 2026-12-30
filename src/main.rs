@@ -9,6 +9,8 @@
 //!   --motec: Write a MoTeC LD file on stop (physics only, no rkyv). Same as the `acr_motec` binary.
 //!   --status-json: Print state changes as JSON lines on stdout (docs/STATUS_JSON.md).
 //!   --out <dir>: With --motec, output directory for the LD file (default: raw_output_dir from config).
+//!
+//! With `auto_stage_recording = true` in the config it keeps running and writes one file per stage run.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,9 +20,10 @@ use acc_shared_memory_rs::ACCError;
 
 use acr_recorder::{
     acc_wait::{open_or_wait, Activity},
-    config,
+    config, notes,
     record::{GraphicsRecord, PhysicsRecord, StaticsRecord},
     recorder::Recorder,
+    stage_run::{self, Ended, Frame, StageTracker},
     status::{self, State},
 };
 
@@ -127,6 +130,9 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if record_graphics {
         eprintln!("GraphicsMap recording enabled (~60 Hz, for Grafana/distance_traveled)");
     }
+    if cfg.recorder.auto_stage_recording {
+        return run_auto(&cfg, record_graphics);
+    }
     let ring_mode = cfg.recorder.ring_mode;
     let slot_count = cfg.recorder.ring_slots.max(2);
     let ring_prefix = cfg.recorder.ring_prefix.trim();
@@ -138,15 +144,7 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     let ring_state_path = ring_state_path(&cfg, ring_prefix);
     let notes_dir = config::resolve_notes_dir(&cfg.recorder);
-    let mut stop_path = config::resolve_stop_file_path(&cfg.recorder);
-    if stop_path.is_relative() {
-        if let Ok(cwd) = std::env::current_dir() {
-            stop_path = cwd.join(stop_path);
-        }
-    }
-    if stop_path.exists() {
-        let _ = std::fs::remove_file(&stop_path);
-    }
+    let stop_path = fresh_stop_path(&cfg);
     let _ = std::fs::create_dir_all(&notes_dir);
     // Notes are no longer handled by recorder; acr_export reads acr_notes when exporting
     let mut start_time = chrono::Utc::now();
@@ -364,6 +362,196 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Path of the stop file, after removing one left from before.
+fn fresh_stop_path(cfg: &config::Config) -> PathBuf {
+    let mut stop_path = config::resolve_stop_file_path(&cfg.recorder);
+    if stop_path.is_relative() {
+        if let Ok(cwd) = std::env::current_dir() {
+            stop_path = cwd.join(stop_path);
+        }
+    }
+    if stop_path.exists() {
+        let _ = std::fs::remove_file(&stop_path);
+    }
+    stop_path
+}
+
+/// The file of the stage run being driven.
+struct StageFile {
+    recorder: Recorder,
+    path: PathBuf,
+    statics: StaticsRecord,
+    started: chrono::DateTime<chrono::Utc>,
+    last_graphics: std::time::Instant,
+}
+
+impl StageFile {
+    fn create(dir: &Path, statics: StaticsRecord, graphics: bool) -> std::io::Result<Self> {
+        let started = chrono::Utc::now();
+        let path = stage_run::new_recording_path(dir, started.timestamp().unsigned_abs());
+        let recorder = Recorder::new(&path, Some(&statics), graphics)?;
+        eprintln!("Stage run started: {}", path.display());
+        Ok(Self { recorder, path, statics, started, last_graphics: std::time::Instant::now() })
+    }
+
+    /// Close the file, and delete it if the run is not to be kept.
+    fn close(mut self, ended: &Ended, cfg: &config::RecorderConfig) -> std::io::Result<()> {
+        self.recorder.flush()?;
+        self.recorder.flush_graphics()?;
+        // Windows can't delete a file that is still open.
+        drop(self.recorder);
+        save_times(&self.path, self.started);
+        let result = ended.result.as_str();
+        if let Err(e) = notes::update_notes_json(&self.path, |map| {
+            map.insert(stage_run::RESULT_KEY.into(), result.into());
+        }) {
+            eprintln!("Note: could not save the stage result: {e}");
+        }
+        let min = Duration::from_secs(cfg.min_stage_secs.into());
+        let discard = stage_run::discard_reason(ended, min, cfg.save_incomplete);
+        if let Some(reason) = discard.filter(|_| !stage_run::has_user_notes(&self.path)) {
+            eprintln!("Stage run discarded: {reason}");
+            if let Err(e) = stage_run::delete_recording(&self.path) {
+                eprintln!("Could not delete {}: {e}", self.path.display());
+            }
+            return Ok(());
+        }
+        eprintln!(
+            "Stage run saved: {} ({result}, {:.0} s driven, {:.0} of {:.0} m)",
+            self.path.display(),
+            ended.driven.as_secs_f64(),
+            ended.distance_m,
+            ended.stage_length_m
+        );
+        status::emit(
+            State::Saved,
+            "Stage run saved",
+            serde_json::json!({ "file": self.path.to_string_lossy(), "result": result }),
+        );
+        Ok(())
+    }
+}
+
+fn delete_expired(dir: &Path, days: u32) {
+    match stage_run::expired_recordings(dir, days, std::time::SystemTime::now()) {
+        Ok(expired) => {
+            for path in expired {
+                match stage_run::delete_recording(&path) {
+                    Ok(()) => eprintln!("Deleted after {days} days (retention_days): {}", path.display()),
+                    Err(e) => eprintln!("Could not delete {}: {e}", path.display()),
+                }
+            }
+        }
+        Err(e) => eprintln!("Could not look for old recordings in {}: {e}", dir.display()),
+    }
+}
+
+/// Automatic stage recording: run until stopped, with one file per stage run.
+fn run_auto(cfg: &config::Config, record_graphics: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let rec = &cfg.recorder;
+    let dir = config::resolve_path(&rec.raw_output_dir);
+    std::fs::create_dir_all(&dir)?;
+    let notes_dir = config::resolve_notes_dir(rec);
+    let _ = std::fs::create_dir_all(&notes_dir);
+    let stop_path = fresh_stop_path(cfg);
+    eprintln!("Automatic stage recording to: {}", dir.display());
+    if rec.ring_mode {
+        eprintln!("ring_mode is ignored while auto_stage_recording is on.");
+    }
+    eprintln!("Ctrl+C to stop, or run acr_stop.bat / create {} to stop from game.", stop_path.display());
+    status::emit(State::Starting, "", serde_json::json!({ "stop_file": stop_path.to_string_lossy() }));
+    delete_expired(&dir, rec.retention_days);
+
+    let Some(mut acc) = open_or_wait(&RUNNING, &stop_path)? else {
+        return Ok(());
+    };
+
+    let mut tracker = StageTracker::new(Duration::from_secs(rec.min_stage_secs.into()));
+    let mut file: Option<StageFile> = None;
+    let mut activity = Activity::default();
+    let mut idle_since = std::time::Instant::now();
+    let mut last_elapsed_write = std::time::Instant::now();
+
+    while RUNNING.load(Ordering::Relaxed) && !stop_requested(&stop_path) {
+        // A replay is not a run. Only ACC reports one; see `frame_is_live`.
+        let frame = acc.read_shared_memory()?.filter(|data| {
+            acr_recorder::acc_wait::frame_is_live(data)
+                && data.graphics.status != acc_shared_memory_rs::enums::AccStatus::Replay
+        });
+        let now = std::time::Instant::now();
+        let stage_frame = frame.as_ref().map(|data| Frame {
+            track: data.statics.track.trim().to_string(),
+            car: data.statics.car_model.trim().to_string(),
+            distance_m: data.graphics.distance_traveled,
+            stage_length_m: data.statics.track_spline_length,
+            speed_kmh: data.physics.speed_kmh,
+        });
+        let step = tracker.observe(stage_frame.as_ref(), now);
+        if let Some(ended) = step.ended {
+            if let Some(file) = file.take() {
+                file.close(&ended, rec)?;
+            }
+            delete_expired(&dir, rec.retention_days);
+        }
+        let mut report = false;
+        if let Some(data) = &frame {
+            if step.start {
+                file = Some(StageFile::create(&dir, StaticsRecord::from_statics(&data.statics), record_graphics)?);
+                report = true;
+            }
+        }
+        match activity.observe(frame.is_some(), now) {
+            Some(true) => report = true,
+            Some(false) => status::emit(State::Idle, "Waiting for a stage", serde_json::Value::Null),
+            None => {}
+        }
+
+        let (Some(data), Some(file)) = (&frame, &mut file) else {
+            // As in `run`: after a while without data, sleep longer to save CPU.
+            let idle = now - idle_since > Duration::from_millis(20);
+            std::thread::sleep(if idle { Duration::from_millis(16) } else { acr_recorder::recorder::poll_interval() });
+            continue;
+        };
+        idle_since = now;
+
+        // The names and the length can arrive after the first frames.
+        let s = &data.statics;
+        let new = |old: &str, new: &str| !new.trim().is_empty() && old != new;
+        if new(&file.statics.track, &s.track)
+            || new(&file.statics.car_model, &s.car_model)
+            || (s.track_spline_length > 0.0 && file.statics.track_spline_length != s.track_spline_length)
+        {
+            file.statics = StaticsRecord::from_statics(s);
+            if let Err(e) = acr_recorder::format_meta::write_format_metadata(&file.path, Some(&file.statics)) {
+                eprintln!("Could not refresh metadata statics: {e}");
+            }
+            report = true;
+        }
+        if report {
+            status::emit(State::Recording, "Recording", recording_details(&file.path, Some(&file.statics)));
+        }
+
+        // Same order and 16 ms rule as in `run`; `export::distance` relies on it.
+        let elapsed = file.recorder.elapsed();
+        file.recorder.record(PhysicsRecord::from_physics(&data.physics, elapsed.as_secs_f64()))?;
+        if record_graphics && file.last_graphics.elapsed() >= Duration::from_millis(16) {
+            file.recorder.record_graphics(GraphicsRecord::from_graphics(&data.graphics))?;
+            file.last_graphics = std::time::Instant::now();
+        }
+        if last_elapsed_write.elapsed() >= Duration::from_secs(1) {
+            let _ = notes::write_elapsed_secs(&notes_dir, elapsed.as_secs());
+            last_elapsed_write = std::time::Instant::now();
+        }
+    }
+
+    status::emit(State::Stopping, "Closing the recording", serde_json::Value::Null);
+    if let (Some(ended), Some(file)) = (tracker.finish(), file) {
+        file.close(&ended, rec)?;
+    }
+    eprintln!("Done. Automatic stage recording stopped.");
+    Ok(())
+}
+
 /// Save start and end (now) of the recording that is being closed.
 fn save_times(path: &Path, start: chrono::DateTime<chrono::Utc>) {
     let end = chrono::Utc::now();
@@ -442,4 +630,44 @@ fn ctrlc_handler() {
         RUNNING.store(false, Ordering::Relaxed);
     })
     .expect("could not set Ctrl+C handler");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acr_recorder::record::test_support::statics_record;
+    use acr_recorder::recorder::recording_files;
+    use acr_recorder::test_dir::TestDir;
+    use stage_run::StageResult;
+
+    #[test]
+    fn a_closed_stage_run_is_kept_or_deleted_by_the_settings() {
+        let dir = TestDir::new("stage_file");
+        let close = |result, save_incomplete, label: &str| {
+            let file = StageFile::create(dir.path(), statics_record("Alsace", "Fabia", "", "", ""), true).unwrap();
+            let path = file.path.clone();
+            assert_eq!(recording_files(&path).len(), 3);
+            if !label.is_empty() {
+                notes::save_label_and_notes(&path, label, "").unwrap();
+            }
+            let cfg = config::RecorderConfig { save_incomplete, ..Default::default() };
+            let driven = Duration::from_secs(60);
+            file.close(&Ended { result, driven, distance_m: 1500.0, stage_length_m: 5000.0 }, &cfg).unwrap();
+            path
+        };
+        let kept = [
+            close(StageResult::Finished, false, ""),
+            close(StageResult::Incomplete, true, ""),
+            // Labelled while driving: the user wants it.
+            close(StageResult::Incomplete, false, "Jump test"),
+        ];
+        let gone = close(StageResult::Incomplete, false, "");
+        for path in &kept {
+            assert_eq!(recording_files(path).len(), 4);
+        }
+        assert!(recording_files(&gone).is_empty());
+        let n = notes::read_notes_json(&kept[1]).unwrap().unwrap();
+        assert_eq!(n.stage_result.as_deref(), Some("incomplete"));
+        assert!(!n.recording_end_utc.is_empty());
+    }
 }
