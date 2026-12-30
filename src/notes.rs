@@ -213,6 +213,29 @@ fn parse_annotation_line(line: &str) -> Option<(f64, String, String)> {
     Some((time_offset_sec, tag, text))
 }
 
+/// True if a marker line starts with a time, `[2026-12-30 17:01:46]` in local
+/// time, that is not within the recording. All runs of a session share one
+/// `acr_notes`, and `[elapsed Ns]` alone doesn't say which run is meant.
+fn is_marker_of_another_run(line: &str, recording_start_utc: &str, recording_end_utc: &str) -> bool {
+    use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone};
+    let marked = line
+        .trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .and_then(|(time, _)| NaiveDateTime::parse_from_str(time.trim(), "%Y-%m-%d %H:%M:%S").ok())
+        .and_then(|time| Local.from_local_datetime(&time).earliest());
+    let (Some(marked), Ok(start), Ok(end)) = (
+        marked,
+        DateTime::parse_from_rfc3339(recording_start_utc),
+        DateTime::parse_from_rfc3339(recording_end_utc),
+    ) else {
+        return false;
+    };
+    // The marker's time has whole seconds only.
+    let rounding = Duration::seconds(1);
+    marked < start - rounding || marked > end + rounding
+}
+
 /// Seconds to extend the notes window before recording start and after recording end.
 const NOTES_WINDOW_PADDING_SECS: i64 = 10;
 
@@ -251,6 +274,9 @@ pub fn load_notes_from_acr_notes(
         } else if is_voicenote_outside_window(line, &window_start, &window_end) {
             continue; // Voicenote outside window – skip
         } else if let Some((time_offset_sec, tag, text)) = parse_annotation_line(line) {
+            if is_marker_of_another_run(line, recording_start_utc, recording_end_utc) {
+                continue;
+            }
             annotations.push(Annotation {
                 time_offset_sec,
                 time_end_sec: None,
@@ -444,6 +470,31 @@ pub fn save_notes_to_json(
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn markers_go_to_the_run_they_were_made_in() {
+        use chrono::{DateTime, Duration, Local, Utc};
+        let dir = TestDir::new("marker_runs");
+        let start: DateTime<Utc> = "2026-12-30T20:00:00.5Z".parse().unwrap();
+        let line = |secs: i64, elapsed: i64, tag: &str| {
+            let at = (start + Duration::seconds(secs)).with_timezone(&Local);
+            format!("[{}] [elapsed {elapsed}s] #marker {tag}#\r\n", at.format("%Y-%m-%d %H:%M:%S"))
+        };
+        // Two runs of 60 s, the second right after the first.
+        let text = line(0, 0, "first")
+            + &line(30, 30, "good")
+            + &line(65, 5, "bad")
+            + "[elapsed 7s] #marker untimed#\r\n";
+        std::fs::write(dir.path().join(NOTES_FILENAME), text).unwrap();
+        let tags = |from: i64, to: i64| {
+            let at = |s: i64| (start + Duration::seconds(s)).to_rfc3339();
+            let (_, found) = load_notes_from_acr_notes(dir.path(), &at(from), &at(to)).unwrap();
+            found.into_iter().map(|a| (a.tag, a.time_offset_sec)).collect::<Vec<_>>()
+        };
+        let own = |tag: &str, t: f64| (tag.to_string(), t);
+        assert_eq!(tags(0, 60), [own("first", 0.0), own("untimed", 7.0), own("good", 30.0)]);
+        assert_eq!(tags(60, 120), [own("bad", 5.0), own("untimed", 7.0)]);
+    }
 
     #[test]
     fn scripts_get_full_paths() {
