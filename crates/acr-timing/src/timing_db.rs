@@ -50,7 +50,12 @@ fn migrate_split_stats_columns(conn: &Connection) -> Result<(), rusqlite::Error>
 }
 
 pub fn open_or_create(path: &Path) -> Result<Connection, Box<dyn std::error::Error>> {
-    let conn = Connection::open(path)?;
+    // SQLite creates the file but not its folder.
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    let conn = Connection::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "busy_timeout", 5000i64)?;
@@ -287,4 +292,18 @@ fn stats_params(
             Some(s.exit_speed_kmh),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_the_folder_of_a_new_database() {
+        let root = std::env::temp_dir().join(format!("acr_timing_db_{}", std::process::id()));
+        let path = root.join("timing").join("timing.db");
+        drop(open_or_create(&path).unwrap());
+        assert!(path.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

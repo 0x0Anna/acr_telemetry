@@ -73,6 +73,16 @@ pub fn resolve_binary(binary_name: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(binary_name))
 }
 
+/// The folder with `timing` and `reference_tracks`, which Track Match finds
+/// relative to its working directory: `exe_dir`, or for a build in `target`
+/// the nearest folder above it. `exe_dir` if there is none.
+pub fn data_dir(exe_dir: &Path) -> &Path {
+    exe_dir
+        .ancestors()
+        .find(|dir| dir.join("timing").is_dir() && dir.join("reference_tracks").is_dir())
+        .unwrap_or(exe_dir)
+}
+
 /// Executables carry no `.exe` suffix outside Windows, so
 /// `"acr_export.exe"` becomes `"acr_export"` there. Unchanged on Windows.
 pub fn platform_binary_name(binary_name: &str) -> &str {
@@ -132,7 +142,19 @@ pub fn spawn_hidden(
     binary_path: &Path,
     args: &[&str],
 ) -> std::io::Result<Child> {
+    spawn_hidden_in(None, binary_path, args)
+}
+
+/// [`spawn_hidden`] with `dir` as the child's working directory.
+pub fn spawn_hidden_in(
+    dir: Option<&Path>,
+    binary_path: &Path,
+    args: &[&str],
+) -> std::io::Result<Child> {
     let mut command = Command::new(binary_path);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
     command
         .args(args)
         .stdin(Stdio::null())
@@ -377,6 +399,25 @@ macro_rules! append_line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn data_is_beside_the_programs_or_above_a_build() {
+        let root = std::env::temp_dir().join(format!("acr_data_dir_{}", std::process::id()));
+        let build = root.join("target").join("release");
+        std::fs::create_dir_all(&build).unwrap();
+        assert_eq!(data_dir(&build), build);
+
+        for dir in ["timing", "reference_tracks"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        assert_eq!(data_dir(&build), root);
+        // An empty `timing` beside the programs is not the data.
+        std::fs::create_dir_all(build.join("timing")).unwrap();
+        assert_eq!(data_dir(&build), root);
+        std::fs::create_dir_all(build.join("reference_tracks")).unwrap();
+        assert_eq!(data_dir(&build), build);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn binary_names_follow_the_platform() {
