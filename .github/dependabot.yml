@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      # The test backend has to be the exact version of Slint, so they move together.
+      slint:
+        patterns: ["slint", "slint-build", "i-slint-*"]
+      cargo-patch:
+        update-types: ["patch"]
+        exclude-patterns: ["slint", "slint-build", "i-slint-*"]
+    ignore:
+      # The recordings are rkyv 0.7 files; 0.8 can't read them.
+      - dependency-name: "rkyv"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # Has to be the version Slint uses (see crates/acr-launcher/Cargo.toml).
+      - dependency-name: "fontique"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

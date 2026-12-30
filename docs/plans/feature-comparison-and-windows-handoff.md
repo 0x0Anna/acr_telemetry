@@ -29,7 +29,7 @@ to date on 2026-12-30; open work is in [BACKLOG.md](../BACKLOG.md).
 | Setup notes, tags, favourites | Tags, favourites | Notebook, favourites | Notes: library; no tags or favourites |
 | Setup revisions linked to runs and driver feedback | Not documented | Notebook with times and comments | Library |
 | Stage list with photo and route map | Yes | Local artwork | No, see below |
-| Personal times and medals from the save | Yes | – | No |
+| Personal times and medals from the save | Yes | – | Best result per challenge (launcher); no medals |
 | Pacenote viewing and editing | Yes | – | Pacenote voice/course code only, no editor |
 | Start the game | Yes | Not documented | Yes |
 | Start directly into a stage | Yes (experimental) | – | No |
@@ -122,11 +122,11 @@ numbers are as of 2026-12-29; the names are there in case they move. `L/` is
 | `L/process.rs:207` `is_process_running` | Only gated, not changed; the game is `acr.exe` | The launch button disappears while the game runs |
 | `L/process.rs:103` `spawn_detached`, `L/sde.rs:44` `find_app` | `sde-app.exe` lies next to the launcher or at the chosen path; it opens the file given as first argument; it survives closing the launcher | Recordings and Setups tabs: Open in Shakedown Engineer, also with spaces in the path |
 | `L/setups_panel.rs:75` `default_save_path` | `%LOCALAPPDATA%\acr\Saved\SaveGames\CarSetupsDataSaveSlot.sav`; elsewhere the user picks the file | Setups tab fills on start; compare names, surface, stage and date with the game. The file's modification time must not change |
-| `L/savegame.rs` | Layout known from one 0.7 save | Load a save from the current build, and one written while the game runs |
+| `L/savegame.rs` | Layout known from one 0.7 save | Load a save from the current build, and one written while the game runs **Checked on 2026-12-30** with a current save (7 cars, 26 setups). Still open: one written while the game runs |
 | `src/main.rs:93`, `src/status.rs`, `L/status_pill.rs` | The game's status field tells driving from menu and pause; a second without live frames means idle | `acr_recorder --status-json` through menu, stage start, pause, restart, stop: compare with `docs/STATUS_JSON.md` |
 | `L/recorder_panel.rs:246`, `L/telemetry_bridge_panel.rs:210`, `L/track_match_panel.rs:221`, `L/analysis_export_panel.rs:203` | Status texts follow the JSON lines; older tools still work by text matching | Run each tab; repeat with the `.exe` files of the last release next to the new launcher |
-| `src/export/meta.rs:28` | The game fills track, car and player name | Read rows 2 to 4 of an exported CSV, and the `.ld` details in MoTeC i2 |
-| `src/export/distance.rs:26` | `distance_traveled` is filled, and graphics samples follow the recorder's 16 ms rule | Export a full stage. Either the last column is `distance_traveled` and its end matches the stage length, or stderr says why not; report that reason |
+| `src/export/meta.rs:28` | The game fills track, car and player name | Read rows 2 to 4 of an exported CSV, and the `.ld` details in MoTeC i2 **CSV checked on 2026-12-30:** track, car and driver are filled |
+| `src/export/distance.rs:26` | `distance_traveled` is filled, and graphics samples follow the recorder's 16 ms rule | Export a full stage. Either the last column is `distance_traveled` and its end matches the stage length, or stderr says why not; report that reason **Checked on 2026-12-30** on a 65 s recording: the column is there. Still open: a full stage |
 | `src/export/distance.rs:100` `check_positions` | `car_coordinates` and tyre contact points use the same axes | A "positions disagree" message on a normal stage means this is wrong |
 | `src/notes.rs:288` `update_notes_json` | Renaming over an existing file works while nothing holds it open | Edit label and notes twice; check that other keys in `.notes.json` stay |
 | `L/recordings.rs` `delete`, `L/recordings_panel.rs` `recorder_in_the_way` | Nothing is deleted while `acr_recorder` runs, however it was started | Checked on 2026-12-30 with the game running: refused for a recorder started by hand and idle for over 10 s, and for one started from the launcher |
