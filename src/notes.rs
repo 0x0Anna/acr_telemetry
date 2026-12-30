@@ -25,6 +25,7 @@ pub const RECORDING_NOTES_FIELDS: &[&str] = &[
 
 pub const NOTES_FILENAME: &str = "acr_notes";
 const ELAPSED_FILENAME: &str = "acr_elapsed_secs";
+const SCRIPT_PATHS_FILENAME: &str = "acr_paths.txt";
 
 /// One annotation: point in time (time_offset_sec) or range (time_end_sec). Grafana uses time/timeEnd in ms.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,6 +82,16 @@ pub fn reset_notes_at_start(dir: &Path) -> std::io::Result<()> {
 pub fn write_elapsed_secs(dir: &Path, elapsed_secs: u64) -> std::io::Result<()> {
     let p = dir.join(ELAPSED_FILENAME);
     std::fs::write(p, elapsed_secs.to_string())
+}
+
+/// Tell the marker scripts in `batch/` which folder and stop file this recorder
+/// uses. They always look in the default folder, since they can't know which
+/// config file the recorder was started with.
+pub fn write_script_paths(default_dir: &Path, notes_dir: &Path, stop_file: &Path) -> std::io::Result<()> {
+    let full = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let text = format!("notes_dir={}\r\nstop_file={}\r\n", full(notes_dir).display(), full(stop_file).display());
+    std::fs::create_dir_all(default_dir)?;
+    std::fs::write(default_dir.join(SCRIPT_PATHS_FILENAME), text)
 }
 
 /// Read up to NOTES_MAX_BYTES from a path, return trimmed string.
@@ -433,6 +444,19 @@ pub fn save_notes_to_json(
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn scripts_get_full_paths() {
+        let dir = TestDir::new("script_paths");
+        let default_dir = dir.path().join("default");
+        write_script_paths(&default_dir, Path::new("my notes"), &dir.path().join("stop")).unwrap();
+        let text = std::fs::read_to_string(default_dir.join(SCRIPT_PATHS_FILENAME)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let notes = Path::new(lines[0].strip_prefix("notes_dir=").unwrap());
+        assert!(notes.is_absolute() && notes.ends_with("my notes"), "{text}");
+        assert_eq!(lines[1], format!("stop_file={}", dir.path().join("stop").display()));
+    }
 
     #[test]
     fn editing_keeps_every_other_key() {

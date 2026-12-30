@@ -148,6 +148,12 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let _ = std::fs::remove_file(&stop_path);
     }
     let _ = std::fs::create_dir_all(&notes_dir);
+    if cfg!(windows) {
+        let default_dir = config::default_notes_dir();
+        if let Err(e) = acr_recorder::notes::write_script_paths(&default_dir, &notes_dir, &stop_path) {
+            eprintln!("The marker scripts may write to the wrong folder: {e}");
+        }
+    }
     // Notes are no longer handled by recorder; acr_export reads acr_notes when exporting
     let mut start_time = chrono::Utc::now();
     eprintln!("Recording to: {}", output_path.display());

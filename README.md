@@ -31,7 +31,7 @@ For setup work and analysis of the recordings, see [shakedown-engineer](https://
 | **crates/acr-timing\*/**, **crates/acr-pacenote/** | Sector timing, track matching and pacenotes |
 | **timing/**, **reference_tracks/** | Sector gates and reference tracks |
 | **config-examples/** | Example TOML configs: `acr_recorder.toml`, `acr_telemetry_bridge.toml`, `telemetry_color.toml` – copy to CWD or `bin/` as needed. |
-| **batch/** | Helper scripts: `acr_stop.bat`, `acr_marker_good.bat`, `acr_marker_bad.bat`, `acr_note_aborted.bat` – write into the notes directory and/or signal stop. |
+| **batch/** | Helper scripts for a Stream Deck or controller button: `acr_marker.bat TAG` marks a moment of the run (`acr_marker_good.bat`, `acr_marker_bad.bat` and `acr_note_aborted.bat` are ready-made ones), `acr_stop.bat` stops the recorder. |
 | **acr-voicenote/** | Voice notes to text; built on its own, see its [README](acr-voicenote/README.md) |
 | **acr_receiver/** | Web dashboard for live telemetry on phone/second device |
 | **vendor/** | acc_shared_memory_rs (ACC shared memory) |
@@ -89,7 +89,7 @@ This folder `%APPDATA%\acr_telemetry` will serve as the location for temporary n
   **Recorder on stop:** Writes only recording start and end times to `<stem>.notes.json`. It does **not** read or delete `acr_notes`. During recording it writes `acr_elapsed_secs` (current recording time in seconds) for batch scripts.
   - **Manual**: Edit the SQLite database (e.g. with [DB Browser for SQLite](https://sqlitebrowser.org/)). The **`recording_notes`** table has one row per recording (`recording_id`) with TEXT fields you can fill: `notes`, `laptime`, `result`, `driver_impression`, `tested_parameters`, `conditions`, `setup_notes`, `session_goal`, `incident`. All are optional and default to empty.
 
-  **Batch helpers** (in `batch/`): They write into the notes directory (default `%APPDATA%\acr_telemetry`). `acr_stop.bat` only creates `acr_stop`. `acr_marker_good.bat` appends a marker "good" to this timestamp and does not stop; `acr_marker_bad.bat` appends a “bad” marker; `acr_note_aborted.bat` appends then stops. These can be run from anywhere (e.g. bound to game controller) and appear in the grafana visualisation as vertical lines.
+  **Batch helpers** (in `batch/`): They write into the notes directory the recorder uses, also if you set **notes_dir**: the recorder leaves its paths in `%APPDATA%\acr_telemetry\acr_paths.txt` when it starts. `acr_marker.bat TAG` marks a moment with any tag, for example `acr_marker.bat jump`. `acr_stop.bat` only creates the stop file. `acr_marker_good.bat` appends a marker "good" to this timestamp and does not stop; `acr_marker_bad.bat` appends a “bad” marker; `acr_note_aborted.bat` appends then stops. These can be run from anywhere (e.g. bound to game controller) and appear in the grafana visualisation as vertical lines.
 
   **Export**: `acr_export ... --sqlite` reads `acr_notes` from the notes directory, filters by recording time (10 s padding before/after), and interactively prompts: include notes, edit/delete, set recording label (suggested from first 5 voice notes), add tags. Writes to `<stem>.notes.json`, `recording_notes`, `annotations`, and tag tables (`acr_telemetry_tags`, `acr_tag_lookup`). Sync annotations from physics (e.g. `sync_air_temp_gt_0`, `sync_speed_gt_0`) appear as vertical lines on dashboards.
 
