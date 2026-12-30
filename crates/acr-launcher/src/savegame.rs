@@ -92,8 +92,13 @@ impl SavedSetup {
     /// Seconds since the Unix epoch for [`Self::saved_ticks`].
     #[must_use]
     pub fn saved_unix_secs(&self) -> i64 {
-        self.saved_ticks / 10_000_000 - UNIX_EPOCH_SECS_SINCE_YEAR_1
+        unix_secs(self.saved_ticks)
     }
+}
+
+/// Seconds since the Unix epoch for .NET `DateTime` ticks.
+pub(crate) fn unix_secs(ticks: i64) -> i64 {
+    ticks / 10_000_000 - UNIX_EPOCH_SECS_SINCE_YEAR_1
 }
 
 /// All setups saved for one car.
@@ -115,11 +120,16 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Read and parse a `CarSetupsDataSaveSlot.sav`.
 pub fn parse_car_setups(path: &Path) -> Result<CarSetupsSave, String> {
+    parse_car_setups_bytes(&read_save(path, NOT_A_SETUP_SAVE)?)
+}
+
+/// The bytes of a save file, or `too_large` for one that can't be a save.
+pub(crate) fn read_save(path: &Path, too_large: &str) -> Result<Vec<u8>, String> {
     let read_error = |e: std::io::Error| format!("can't read {}: {e}", path.display());
     if fs::metadata(path).map_err(read_error)?.len() > MAX_FILE_BYTES {
-        return Err(NOT_A_SETUP_SAVE.into());
+        return Err(too_large.into());
     }
-    parse_car_setups_bytes(&fs::read(path).map_err(read_error)?)
+    fs::read(path).map_err(read_error)
 }
 
 /// Size of a car with an empty id and no setups.
@@ -193,7 +203,7 @@ fn read_setup(r: &mut Reader<'_>) -> Result<SavedSetup, String> {
 
 /// An Unreal `FString` as it appears on disk: `i32` length (including the
 /// NUL) followed by Latin-1 bytes.
-fn fstring_bytes(s: &str) -> Vec<u8> {
+pub(crate) fn fstring_bytes(s: &str) -> Vec<u8> {
     let len = i32::try_from(s.len() + 1).unwrap_or(i32::MAX);
     let mut out = len.to_le_bytes().to_vec();
     out.extend_from_slice(s.as_bytes());
@@ -205,17 +215,21 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
-impl Reader<'_> {
+impl<'a> Reader<'a> {
+    pub(crate) fn at(bytes: &'a [u8], pos: usize) -> Self {
+        Self { bytes, pos }
+    }
+
     fn truncated(&self) -> String {
         format!("the save ends early or is damaged (at byte {})", self.pos)
     }
 
-    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.pos.checked_add(n).ok_or_else(|| self.truncated())?;
         let slice = self
             .bytes
@@ -225,16 +239,16 @@ impl Reader<'_> {
         Ok(slice)
     }
 
-    fn skip(&mut self, n: usize) -> Result<(), String> {
+    pub(crate) fn skip(&mut self, n: usize) -> Result<(), String> {
         self.take(n).map(|_| ())
     }
 
-    fn u32(&mut self) -> Result<u32, String> {
+    pub(crate) fn u32(&mut self) -> Result<u32, String> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn i64(&mut self) -> Result<i64, String> {
+    pub(crate) fn i64(&mut self) -> Result<i64, String> {
         let b = self.take(8)?;
         Ok(i64::from_le_bytes([
             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
@@ -243,7 +257,7 @@ impl Reader<'_> {
 
     /// A count of items that each occupy at least `min_item_bytes`. Rejects
     /// counts the remaining bytes could not possibly hold.
-    fn count(&mut self, min_item_bytes: usize) -> Result<usize, String> {
+    pub(crate) fn count(&mut self, min_item_bytes: usize) -> Result<usize, String> {
         let n = self.u32()? as usize;
         let remaining = self.bytes.len().saturating_sub(self.pos);
         if n.saturating_mul(min_item_bytes) > remaining {
@@ -252,7 +266,7 @@ impl Reader<'_> {
         Ok(n)
     }
 
-    fn fstring(&mut self) -> Result<String, String> {
+    pub(crate) fn fstring(&mut self) -> Result<String, String> {
         let b = self.take(4)?;
         let len = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         if len == 0 {

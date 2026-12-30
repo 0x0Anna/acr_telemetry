@@ -151,6 +151,13 @@ export struct SetupRow {
     saved: string,
 }
 
+// The best result in one of the game's challenges (src/best_times.rs).
+export struct BestTimeRow {
+    challenge: string,
+    result: string,
+    date: string,
+}
+
 // A table cell: `share` is the part of the row's width it gets.
 component Cell inherits Text {
     in property <float> share: 1;
@@ -531,6 +538,10 @@ export component AppWindow inherits Window {
     callback recordings-delete-cancel();
 
     // --- Setups tab state (src/setups_panel.rs owns the logic). ---
+    in property <[BestTimeRow]> best-times-rows;
+    in property <string> best-times-status: "";
+    callback best-times-reload();
+
     in property <[SetupRow]> setups-rows;
     in-out property <string> setups-path: "";
     in property <string> setups-status: "";
@@ -1747,6 +1758,54 @@ export component AppWindow inherits Window {
                                 text: root.analysis-export-results;
                                 read-only: true;
                                 wrap: no-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Tab {
+                title: "Best times";
+                VerticalBox {
+                    Text {
+                        text: "Your best result in each of the game's challenges. The game doesn't store the car. This tab only reads the save file.";
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    HorizontalBox {
+                        padding: 0px;
+                        Text {
+                            text: root.best-times-status;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: "Reload";
+                            clicked => { root.best-times-reload(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 24px;
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        spacing: 8px;
+                        Cell { share: 4; text: "Challenge"; font-weight: 700; }
+                        Cell { share: 2; text: "Result"; font-weight: 700; }
+                        Cell { share: 2; text: "Date"; font-weight: 700; }
+                    }
+                    ListView {
+                        min-height: 120px;
+                        vertical-stretch: 1;
+                        for best in root.best-times-rows: ListRow {
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                spacing: 8px;
+                                Cell { share: 4; text: best.challenge; }
+                                Cell { share: 2; text: best.result; }
+                                Cell { share: 2; text: best.date; }
                             }
                         }
                     }
