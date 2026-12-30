@@ -20,7 +20,8 @@
 //! no Stop button, no persistent "running" state beyond the one process.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::rc::Rc;
 
 use slint::{ComponentHandle, Weak};
@@ -214,6 +215,23 @@ fn set_refs_label(window: &AppWindow, paths: &[PathBuf]) {
     window.set_track_match_refs_label(label.into());
 }
 
+/// Start `acr_track_match.exe` in the folder that holds its data. If that is not
+/// the launcher's own folder, name the settings file, or one found with the
+/// data would be used instead of the launcher's.
+fn spawn_track_match(binary: &Path, args: &[&str]) -> std::io::Result<Child> {
+    let Some(exe_dir) = process::exe_dir() else {
+        return process::spawn_hidden(binary, args);
+    };
+    let data_dir = process::data_dir(&exe_dir);
+    let config = exe_dir.join(acr_recorder::app_config::TRACK_MATCH_CONFIG_FILE);
+    let config = config.to_string_lossy();
+    let mut args = args.to_vec();
+    if data_dir != exe_dir && Path::new(config.as_ref()).exists() {
+        args.extend(["--config", config.as_ref()]);
+    }
+    process::spawn_hidden_in(Some(data_dir), binary, &args)
+}
+
 /// Spawn `acr_track_match.exe --refs <refs_arg> --live` and start tailing
 /// its output into the log panel / status pill, mirroring
 /// `recorder_panel.rs`'s `start_recording`.
@@ -221,7 +239,7 @@ fn start_live(window: &AppWindow, refs_arg: String) {
     let binary_path = process::resolve_binary("acr_track_match.exe");
     let args = ["--refs", refs_arg.as_str(), "--live", acr_recorder::status::FLAG];
 
-    let child = match process::spawn_hidden(&binary_path, &args) {
+    let child = match spawn_track_match(&binary_path, &args) {
         Ok(child) => child,
         Err(e) => {
             window.set_track_match_status_text(
@@ -318,7 +336,7 @@ fn run_offline(window: &AppWindow, refs_arg: String, input: PathBuf) {
 fn run_offline_queue(window_weak: Weak<AppWindow>, binary: PathBuf, refs_arg: String, input: String) {
     let args = ["--refs", refs_arg.as_str(), "--input", input.as_str()];
 
-    let result = process::run_and_wait(&binary, &args, |_is_stderr, line| {
+    let on_line = |_is_stderr: bool, line: &str| {
         let window_weak = window_weak.clone();
         let line = line.to_string();
         let _ = slint::invoke_from_event_loop(move || {
@@ -326,7 +344,9 @@ fn run_offline_queue(window_weak: Weak<AppWindow>, binary: PathBuf, refs_arg: St
                 append_log(&window, &line);
             }
         });
-    });
+    };
+    let result = spawn_track_match(&binary, &args)
+        .map(|child| process::wait_for_output(child, on_line));
 
     match result {
         Ok(r) if r.succeeded() => finish_offline(&window_weak, true, "Done.".to_string()),
