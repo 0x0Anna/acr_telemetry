@@ -67,6 +67,8 @@ fn from_status(status: &StatusLine) -> Update {
         State::Starting => "Starting…".to_string(),
         State::Waiting => "Waiting for ACC/AC Rally…".into(),
         State::Connected => "Connected".into(),
+        // With automatic stage recording, idle is waiting for the next stage.
+        State::Idle if status.message == "Waiting for a stage" => status.message.clone(),
         State::Idle => "Connected, no driving data".into(),
         State::Recording => format!("Recording{}", details(&["track", "car"])),
         State::Running => "Running".into(),

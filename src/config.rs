@@ -122,6 +122,9 @@ pub struct RecorderConfig {
     /// Keep running and write one file per stage run. Takes the place of ring mode.
     #[serde(default)]
     pub auto_stage_recording: bool,
+    /// Automatic stage recording: acr_launcher starts the recorder when it opens.
+    #[serde(default = "default_start_with_launcher")]
+    pub start_with_launcher: bool,
     /// Automatic stage recording: keep runs that ended before the end of the stage.
     #[serde(default = "default_save_incomplete")]
     pub save_incomplete: bool,
@@ -156,6 +159,10 @@ pub struct RecorderConfig {
 }
 
 fn default_record_graphics() -> bool {
+    true
+}
+
+fn default_start_with_launcher() -> bool {
     true
 }
 
@@ -199,6 +206,7 @@ impl Default for RecorderConfig {
             notes_dir: None,
             record_graphics: true,
             auto_stage_recording: false,
+            start_with_launcher: default_start_with_launcher(),
             save_incomplete: default_save_incomplete(),
             min_stage_secs: default_min_stage_secs(),
             retention_days: 0,

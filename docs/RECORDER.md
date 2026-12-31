@@ -65,6 +65,7 @@ When graphics recording is on, stderr notes that GraphicsMap recording is enable
 | **`stop_file_path`** | Default stop file under the config-dir `acr_telemetry` folder | If this file **exists**, the recorder stops and removes it. Override to put `acr_stop` somewhere else. |
 | **`record_graphics`** | `true` | Enables **`<stem>.graphics.rkyv`** alongside each physics file (unless overridden by CLI). |
 | **`auto_stage_recording`** | `false` | If **`true`**, keeps running and writes one file per stage run; see [Automatic stage recording](#automatic-stage-recording). `ring_mode` is then ignored. |
+| **`start_with_launcher`** | `true` | Automatic only: `acr_launcher` starts the recorder when it opens. |
 | **`save_incomplete`** | `true` | Automatic only: keep runs known to have ended before the end of the stage. |
 | **`min_stage_secs`** | `10` | Automatic only: discard runs with less driving time than this. Standing doesn't count. |
 | **`retention_days`** | `0` | Automatic only: delete automatic recordings after this many days. `0` keeps them all. |

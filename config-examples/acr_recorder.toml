@@ -13,6 +13,8 @@ record_graphics = true
 # Automatic stage recording: keep running and write one file per stage run (acr_stage_<time>.rkyv).
 # Takes the place of ring mode. See docs/RECORDER.md.
 auto_stage_recording = false
+# Automatic only: acr_launcher starts the recorder when it opens.
+start_with_launcher = true
 # Automatic only: keep runs that were restarted, left or stopped before the end of the stage.
 save_incomplete = true
 # Automatic only: discard runs with less driving time than this (seconds).
