@@ -811,7 +811,8 @@ mod tests {
         for (row, end) in [(14, "\"distance_traveled\""), (15, "\"m\""), (16, "\"1.500\""), (17, "\"2.250\"")] {
             assert_eq!(with[row], format!("{},{end}", without[row]));
         }
-        // A series of the wrong length can't be attributed to rows.
-        assert_eq!(lines(2, &ExportMeta::default(), Some(&[1.0])), without);
+        // A series of the wrong length can't be attributed to rows. The header is
+        // left out: it has the time of the export.
+        assert_eq!(lines(2, &ExportMeta::default(), Some(&[1.0]))[14..], without[14..]);
     }
 }
