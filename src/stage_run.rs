@@ -3,14 +3,16 @@
 //!
 //! Assetto Corsa Rally sends no "stage started" or "stage finished" signal. What
 //! can be seen is that the physics go flat outside a stage (menu, results,
-//! pause; see [`crate::acc_wait::frame_is_live`]), that the distance starts
-//! again after a restart, and how long the stage is.
+//! pause; see [`crate::acc_wait::frame_is_live`]), that the distance goes back
+//! to the start after a restart, and where other runs of the stage ended; see
+//! [`crate::stage_ends`].
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::notes;
 use crate::recorder::recording_files;
+use crate::stage_ends::{is_restart, Driven, StageEnds};
 
 /// Automatic recordings are named `<prefix><unix time>.rkyv`. Retention only
 /// ever deletes files with this prefix.
@@ -20,15 +22,8 @@ pub const RESULT_KEY: &str = "stage_result";
 
 /// A finished run is closed after this long without driving data.
 const END_GRACE: Duration = Duration::from_secs(15);
-/// Share of the stage length that must be driven for a run to be finished. The
-/// start and finish lines are not at the very ends of the measured length.
-const FINISHED_SHARE: f32 = 0.9;
 /// A step in the distance beyond this between two frames is not driving.
-const JUMP_M: f32 = 20.0;
-/// After a restart the distance is below this.
-const RESTART_MAX_M: f32 = 30.0;
-/// Shorter "stage lengths" are not believed.
-const MIN_STAGE_LENGTH_M: f32 = 100.0;
+pub(crate) const JUMP_M: f32 = 20.0;
 /// Slower than this is standing.
 const DRIVING_KMH: f32 = 1.0;
 /// Longest time one sample can stand for, so that a gap is not driving time.
@@ -39,8 +34,9 @@ const MAX_SAMPLE_GAP: Duration = Duration::from_millis(100);
 pub struct Frame {
     pub track: String,
     pub car: String,
+    /// Position on the whole route; a stage can start anywhere on it.
     pub distance_m: f32,
-    pub stage_length_m: f32,
+    pub route_m: f32,
     pub speed_kmh: f32,
 }
 
@@ -49,7 +45,7 @@ pub enum StageResult {
     Finished,
     /// Restarted, left or stopped before the end of the stage.
     Incomplete,
-    /// The game reported no distance or no stage length.
+    /// The game reported no distance, or it is not known where the stage ends.
     Unknown,
 }
 
@@ -64,13 +60,18 @@ impl StageResult {
 }
 
 /// A run that has ended.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ended {
     pub result: StageResult,
     /// Time spent moving.
-    pub driven: Duration,
-    pub distance_m: f32,
-    pub stage_length_m: f32,
+    pub moving: Duration,
+    pub driven: Driven,
+}
+
+impl Ended {
+    pub fn distance_m(&self) -> f32 {
+        self.driven.end_m - self.driven.start_m
+    }
 }
 
 /// What to do with a frame: first close the run that ended, if any, then open a
@@ -82,69 +83,60 @@ pub struct Step {
 }
 
 struct Run {
-    track: String,
     car: String,
-    stage_length_m: f32,
-    first_m: f32,
+    driven: Driven,
     last_m: f32,
-    max_m: f32,
-    driven: Duration,
+    moving: Duration,
     last_live: Instant,
 }
 
 impl Run {
     fn new(frame: &Frame, now: Instant) -> Self {
         Self {
-            track: frame.track.clone(),
             car: frame.car.clone(),
-            stage_length_m: frame.stage_length_m,
-            first_m: frame.distance_m,
+            driven: Driven {
+                track: frame.track.clone(),
+                start_m: frame.distance_m,
+                end_m: frame.distance_m,
+                route_m: frame.route_m,
+            },
             last_m: frame.distance_m,
-            max_m: frame.distance_m,
-            driven: Duration::ZERO,
+            moving: Duration::ZERO,
             last_live: now,
         }
-    }
-
-    fn end(&self) -> Ended {
-        let distance_m = self.max_m - self.first_m;
-        let known = self.stage_length_m >= MIN_STAGE_LENGTH_M && distance_m > 0.0;
-        let result = if !known {
-            StageResult::Unknown
-        } else if distance_m >= FINISHED_SHARE * self.stage_length_m {
-            StageResult::Finished
-        } else {
-            StageResult::Incomplete
-        };
-        Ended { result, driven: self.driven, distance_m, stage_length_m: self.stage_length_m }
     }
 
     fn is_continued_by(&self, frame: &Frame, now: Instant, min_driven: Duration) -> bool {
         let changed = |old: &str, new: &str| !old.is_empty() && !new.is_empty() && old != new;
         // Right after loading, the names can still be those of the stage before.
-        if self.driven >= min_driven
-            && (changed(&self.track, &frame.track) || changed(&self.car, &frame.car))
+        if self.moving >= min_driven
+            && (changed(&self.driven.track, &frame.track) || changed(&self.car, &frame.car))
         {
             return false;
         }
-        let step = frame.distance_m - self.last_m;
-        if step < -JUMP_M && frame.distance_m <= RESTART_MAX_M {
+        if is_restart(self.driven.start_m, self.last_m, frame.distance_m) {
             return false;
         }
-        now - self.last_live < END_GRACE || step.abs() <= JUMP_M
+        now - self.last_live < END_GRACE || (frame.distance_m - self.last_m).abs() <= JUMP_M
     }
 
     fn add(&mut self, frame: &Frame, now: Instant) {
         if frame.speed_kmh.abs() > DRIVING_KMH {
-            self.driven += (now - self.last_live).min(MAX_SAMPLE_GAP);
+            self.moving += (now - self.last_live).min(MAX_SAMPLE_GAP);
         }
         self.last_live = now;
         self.last_m = frame.distance_m;
-        self.max_m = self.max_m.max(frame.distance_m);
-        if frame.stage_length_m > 0.0 {
-            self.stage_length_m = frame.stage_length_m;
+        let driven = &mut self.driven;
+        if self.moving.is_zero() {
+            // Right after loading, the distance can still be an old one.
+            driven.start_m = frame.distance_m;
+            driven.end_m = frame.distance_m;
         }
-        for (own, new) in [(&mut self.track, &frame.track), (&mut self.car, &frame.car)] {
+        driven.end_m = driven.end_m.max(frame.distance_m);
+        if frame.route_m > 0.0 {
+            driven.route_m = frame.route_m;
+        }
+        for (own, new) in [(&mut driven.track, &frame.track), (&mut self.car, &frame.car)] {
             if !new.is_empty() && own != new {
                 own.clone_from(new);
             }
@@ -154,23 +146,27 @@ impl Run {
 
 /// Splits the game's frames into stage runs.
 pub struct StageTracker {
+    /// Add each run that is kept, to learn where the stages end.
+    pub ends: StageEnds,
     min_driven: Duration,
     run: Option<Run>,
 }
 
 impl StageTracker {
-    pub fn new(min_driven: Duration) -> Self {
-        Self { min_driven, run: None }
+    pub fn new(min_driven: Duration, ends: StageEnds) -> Self {
+        Self { ends, min_driven, run: None }
     }
 
     /// `frame` is `None` while there is no driving data.
     pub fn observe(&mut self, frame: Option<&Frame>, now: Instant) -> Step {
         let Some(frame) = frame else {
             let over = self.run.as_ref().is_some_and(|run| {
-                // An unfinished run may only be paused. It stays open until the
-                // next driving data shows whether it goes on.
-                let paused = run.end().result == StageResult::Incomplete && run.driven >= self.min_driven;
-                !paused && now - run.last_live >= END_GRACE
+                // A run not known to be finished may only be paused. It stays open
+                // until the next driving data shows whether it goes on.
+                now - run.last_live >= END_GRACE
+                    && (run.moving < self.min_driven
+                        || run.driven.end_m <= run.driven.start_m
+                        || self.ends.result(&run.driven) == StageResult::Finished)
             });
             return Step { ended: if over { self.finish() } else { None }, start: false };
         };
@@ -189,24 +185,25 @@ impl StageTracker {
 
     /// End the current run, if there is one.
     pub fn finish(&mut self) -> Option<Ended> {
-        self.run.take().map(|run| run.end())
+        self.run.take().map(|run| Ended {
+            result: self.ends.result(&run.driven),
+            moving: run.moving,
+            driven: run.driven,
+        })
     }
 }
 
 /// Why a run is not kept, or `None` to keep it.
 pub fn discard_reason(ended: &Ended, min_driven: Duration, save_incomplete: bool) -> Option<String> {
-    if ended.driven < min_driven {
+    if ended.moving < min_driven {
         return Some(format!(
             "only {:.1} s driven (min_stage_secs = {})",
-            ended.driven.as_secs_f64(),
+            ended.moving.as_secs_f64(),
             min_driven.as_secs()
         ));
     }
     (!save_incomplete && ended.result == StageResult::Incomplete).then(|| {
-        format!(
-            "incomplete, {:.0} of {:.0} m (save_incomplete = false)",
-            ended.distance_m, ended.stage_length_m
-        )
+        format!("incomplete, ended after {:.0} m (save_incomplete = false)", ended.distance_m())
     })
 }
 
@@ -292,10 +289,10 @@ mod tests {
             let frame = Frame {
                 track: "Alsace".into(),
                 car: "Fabia".into(),
-                stage_length_m: 5000.0,
+                route_m: 5000.0,
                 ..Frame::default()
             };
-            Self { tracker: StageTracker::new(MIN), now: Instant::now(), frame, starts: 0, ended: Vec::new() }
+            Self { tracker: StageTracker::new(MIN, StageEnds::default()), now: Instant::now(), frame, starts: 0, ended: Vec::new() }
         }
 
         fn step(&mut self, live: bool) {
@@ -338,7 +335,7 @@ mod tests {
         assert!(s.ended.is_empty());
         s.flat(2);
         assert_eq!((s.starts, s.results()), (1, vec![Finished]));
-        assert!(s.ended[0].driven > Duration::from_secs(45) && s.ended[0].driven < Duration::from_secs(50));
+        assert!(s.ended[0].moving > Duration::from_secs(45) && s.ended[0].moving < Duration::from_secs(50));
         s.flat(60);
         assert_eq!(s.ended.len(), 1);
 
@@ -353,9 +350,39 @@ mod tests {
         s.drive_to(1500.0);
         s.frame.distance_m = 0.0;
         s.drive_to(4900.0);
-        assert_eq!((s.starts, s.results()), (2, vec![Incomplete]));
+        assert_eq!((s.starts, s.results()), (2, vec![Unknown]));
         assert_eq!(s.tracker.finish().unwrap().result, Finished);
         assert!(s.tracker.finish().is_none());
+    }
+
+    /// As recorded in the game: part of a longer route, 8421 m to 14082 m.
+    #[test]
+    fn a_stage_in_the_middle_of_the_route_is_split_and_judged() {
+        let dir = TestDir::new("middle_of_route");
+        let mut s = Sim::new();
+        s.frame.route_m = 18677.0;
+        let session = |s: &mut Sim, name: &str| {
+            s.frame.distance_m = 8421.0;
+            s.stand(5);
+            s.drive_to(10300.0);
+            s.flat(3);
+            s.frame.distance_m = 8421.0;
+            s.stand(5);
+            s.drive_to(12000.0);
+            s.flat(60);
+            s.drive_to(14082.0);
+            s.flat(60);
+            let finished = s.ended.pop_if(|e| e.driven.end_m > 14000.0).or_else(|| s.tracker.finish()).unwrap();
+            let restarted = s.ended.pop().unwrap();
+            for (run, part) in [(&restarted, "a"), (&finished, "b")] {
+                s.tracker.ends.record(dir.path(), &dir.path().join(format!("{name}{part}.rkyv")), &run.driven);
+            }
+            assert!(s.ended.is_empty());
+            [restarted.result, finished.result]
+        };
+        assert_eq!(session(&mut s, "first"), [Unknown, Unknown]);
+        assert_eq!(session(&mut s, "second"), [Incomplete, Finished]);
+        assert_eq!(s.starts, 4);
     }
 
     #[test]
@@ -378,7 +405,7 @@ mod tests {
             s.frame.track = track.into();
             s.frame.distance_m = distance;
             s.step(true);
-            assert_eq!((s.starts, s.results()), (2, vec![Incomplete]), "{track} {distance}");
+            assert_eq!((s.starts, s.results()), (2, vec![Unknown]), "{track} {distance}");
         }
     }
 
@@ -395,20 +422,13 @@ mod tests {
     }
 
     #[test]
-    fn without_a_length_or_distance_the_result_is_unknown_and_kept() {
-        for (length, distance) in [(0.0, true), (5000.0, false)] {
-            let mut s = Sim::new();
-            s.frame.stage_length_m = length;
-            if distance {
-                s.drive_to(1500.0);
-            } else {
-                s.frame.speed_kmh = 100.0;
-                (0..200).for_each(|_| s.step(true));
-            }
-            s.flat(16);
-            assert_eq!(s.results(), [Unknown]);
-            assert_eq!(discard_reason(&s.ended[0], MIN, false), None);
-        }
+    fn without_a_distance_the_result_is_unknown_and_kept() {
+        let mut s = Sim::new();
+        s.frame.speed_kmh = 100.0;
+        (0..200).for_each(|_| s.step(true));
+        s.flat(16);
+        assert_eq!(s.results(), [Unknown]);
+        assert_eq!(discard_reason(&s.ended[0], MIN, false), None);
     }
 
     #[test]
@@ -418,9 +438,10 @@ mod tests {
         s.flat(16);
         assert!(discard_reason(&s.ended[0], MIN, true).unwrap().contains("min_stage_secs"));
 
-        let run = |result| Ended { result, driven: MIN, distance_m: 1500.0, stage_length_m: 5000.0 };
+        let driven = Driven { start_m: 500.0, end_m: 2000.0, ..Driven::default() };
+        let run = |result| Ended { result, moving: MIN, driven: driven.clone() };
         assert_eq!(discard_reason(&run(Incomplete), MIN, true), None);
-        assert!(discard_reason(&run(Incomplete), MIN, false).unwrap().contains("1500 of 5000 m"));
+        assert!(discard_reason(&run(Incomplete), MIN, false).unwrap().contains("after 1500 m"));
         assert_eq!(discard_reason(&run(Finished), MIN, false), None);
     }
 

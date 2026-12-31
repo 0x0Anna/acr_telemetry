@@ -35,7 +35,7 @@ One key or button starts and stops: it always does the opposite of the current s
 
 On the Record tab, tick **Record every stage automatically**. After you press **Start**, each stage run becomes its own recording until you press **Stop**. From then on, recording also starts together with the launcher.
 
-- **Save incomplete runs**: also keep runs that were restarted or left. They show as "Incomplete run" in the Recordings tab, and searching for "incomplete" finds them.
+- **Save incomplete runs**: also keep runs known to have been restarted or left before the end of the stage. On a stage where the end is not known yet, all runs are kept. They show as "Incomplete run" in the Recordings tab, and searching for "incomplete" finds them.
 - **Days to keep**: older automatic recordings are deleted, except those with a label or notes. 0 keeps them all.
 
 Changes apply at the next start. Details are in [RECORDER.md](RECORDER.md#automatic-stage-recording).

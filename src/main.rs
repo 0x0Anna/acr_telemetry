@@ -23,6 +23,7 @@ use acr_recorder::{
     config, notes,
     record::{GraphicsRecord, PhysicsRecord, StaticsRecord},
     recorder::Recorder,
+    stage_ends::StageEnds,
     stage_run::{self, Ended, Frame, StageTracker},
     status::{self, State},
 };
@@ -395,7 +396,7 @@ impl StageFile {
     }
 
     /// Close the file, and delete it if the run is not to be kept.
-    fn close(mut self, ended: &Ended, cfg: &config::RecorderConfig) -> std::io::Result<()> {
+    fn close(mut self, ended: &Ended, ends: &mut StageEnds, cfg: &config::RecorderConfig) -> std::io::Result<()> {
         self.recorder.flush()?;
         self.recorder.flush_graphics()?;
         // Windows can't delete a file that is still open.
@@ -408,6 +409,10 @@ impl StageFile {
             eprintln!("Note: could not save the stage result: {e}");
         }
         let min = Duration::from_secs(cfg.min_stage_secs.into());
+        if ended.moving >= min {
+            let dir = self.path.parent().unwrap_or(Path::new("."));
+            ends.record(dir, &self.path, &ended.driven);
+        }
         let discard = stage_run::discard_reason(ended, min, cfg.save_incomplete);
         if let Some(reason) = discard.filter(|_| !stage_run::has_user_notes(&self.path)) {
             eprintln!("Stage run discarded: {reason}");
@@ -417,11 +422,10 @@ impl StageFile {
             return Ok(());
         }
         eprintln!(
-            "Stage run saved: {} ({result}, {:.0} s driven, {:.0} of {:.0} m)",
+            "Stage run saved: {} ({result}, {:.0} s driven, {:.0} m)",
             self.path.display(),
-            ended.driven.as_secs_f64(),
-            ended.distance_m,
-            ended.stage_length_m
+            ended.moving.as_secs_f64(),
+            ended.distance_m()
         );
         status::emit(
             State::Saved,
@@ -460,13 +464,15 @@ fn run_auto(cfg: &config::Config, record_graphics: bool) -> Result<(), Box<dyn s
     }
     eprintln!("Ctrl+C to stop, or run acr_stop.bat / create {} to stop from game.", stop_path.display());
     status::emit(State::Starting, "", serde_json::json!({ "stop_file": stop_path.to_string_lossy() }));
+    // Before anything is deleted, so that the first time it sees all recordings.
+    let ends = StageEnds::load(&dir);
     delete_expired(&dir, rec.retention_days);
 
     let Some(mut acc) = open_or_wait(&RUNNING, &stop_path)? else {
         return Ok(());
     };
 
-    let mut tracker = StageTracker::new(Duration::from_secs(rec.min_stage_secs.into()));
+    let mut tracker = StageTracker::new(Duration::from_secs(rec.min_stage_secs.into()), ends);
     let mut file: Option<StageFile> = None;
     let mut activity = Activity::default();
     let mut idle_since = std::time::Instant::now();
@@ -483,13 +489,13 @@ fn run_auto(cfg: &config::Config, record_graphics: bool) -> Result<(), Box<dyn s
             track: data.statics.track.trim().to_string(),
             car: data.statics.car_model.trim().to_string(),
             distance_m: data.graphics.distance_traveled,
-            stage_length_m: data.statics.track_spline_length,
+            route_m: data.statics.track_spline_length,
             speed_kmh: data.physics.speed_kmh,
         });
         let step = tracker.observe(stage_frame.as_ref(), now);
         if let Some(ended) = step.ended {
             if let Some(file) = file.take() {
-                file.close(&ended, rec)?;
+                file.close(&ended, &mut tracker.ends, rec)?;
             }
             delete_expired(&dir, rec.retention_days);
         }
@@ -546,7 +552,7 @@ fn run_auto(cfg: &config::Config, record_graphics: bool) -> Result<(), Box<dyn s
 
     status::emit(State::Stopping, "Closing the recording", serde_json::Value::Null);
     if let (Some(ended), Some(file)) = (tracker.finish(), file) {
-        file.close(&ended, rec)?;
+        file.close(&ended, &mut tracker.ends, rec)?;
     }
     eprintln!("Done. Automatic stage recording stopped.");
     Ok(())
@@ -638,6 +644,7 @@ mod tests {
     use acr_recorder::record::test_support::statics_record;
     use acr_recorder::recorder::recording_files;
     use acr_recorder::test_dir::TestDir;
+    use acr_recorder::stage_ends::Driven;
     use stage_run::StageResult;
 
     #[test]
@@ -651,8 +658,8 @@ mod tests {
                 notes::save_label_and_notes(&path, label, "").unwrap();
             }
             let cfg = config::RecorderConfig { save_incomplete, ..Default::default() };
-            let driven = Duration::from_secs(60);
-            file.close(&Ended { result, driven, distance_m: 1500.0, stage_length_m: 5000.0 }, &cfg).unwrap();
+            let ended = Ended { result, moving: Duration::from_secs(60), driven: Driven::default() };
+            file.close(&ended, &mut StageEnds::default(), &cfg).unwrap();
             path
         };
         let kept = [
