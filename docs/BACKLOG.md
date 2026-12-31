@@ -7,6 +7,10 @@
 1. **Finish the Windows checks** in the [handoff plan](plans/feature-comparison-and-windows-handoff.md#acr_telemetry-untested-on-windows). The text above its table says what is done.
 2. **Stage previews**: photo and route map per stage, read from the player's own game files. The handoff plan describes the technique. The route of a recording is not part of this: shakedown-engineer already draws it.
 3. **Personal best times beside a run.** The launcher lists the best result per challenge, but the game stores no car with those, and its challenge names are not the stage names in a recording. The event runs in the same save do have stage, car and sector times; their layout is not worked out yet.
+4. **Recognise the first finish on a new stage from the player's save.** Automatic stage recording (PR #13) learns where a stage ends from two finishes. Until then the result is `unknown`, and the file stays open until the next run or until the recorder stops. Nothing is lost, and the second finish corrects the first.
+   - Lead: `PlayerDataSaveSlot.sav` got an entry about 4 s after the driving data stopped at a finish, with stage, car, class, weather, what looks like the total and sector times in ms, and the local time. Example of the ids: `MonteCarloS2SisteronCut2Forward` is "Monte Carlo Mézien - St. Geniez". This is the layout item 3 needs too.
+   - An entry can only confirm a finish. It was found for one of five finishes on 2026-12-30, so a missing one says nothing. To find out: which modes write it, and whether only for a best time.
+   - Not reliable on its own: the car coming to rest as the data stops. All finishes look like that, but so do pauses while standing, and nearly so a restart after a crash.
 
 2 and 3 supply the stage list and personal bests planned in shakedown-engineer.
 
