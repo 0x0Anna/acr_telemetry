@@ -120,6 +120,15 @@ fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let cli_no_graphics = args.iter().any(|a| a == "--no-graphics");
 
     let cfg = config::load_config();
+    if cfg!(windows) {
+        // Before any recording mode starts, so that the scripts work in all of them.
+        let notes_dir = config::resolve_notes_dir(&cfg.recorder);
+        let stop_path = config::resolve_stop_file_path(&cfg.recorder);
+        let default_dir = config::default_notes_dir();
+        if let Err(e) = acr_recorder::notes::write_script_paths(&default_dir, &notes_dir, &stop_path) {
+            eprintln!("The marker scripts may write to the wrong folder: {e}");
+        }
+    }
     let record_graphics = if cli_no_graphics {
         false
     } else if cli_graphics {

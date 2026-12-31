@@ -25,6 +25,7 @@ pub const RECORDING_NOTES_FIELDS: &[&str] = &[
 
 pub const NOTES_FILENAME: &str = "acr_notes";
 const ELAPSED_FILENAME: &str = "acr_elapsed_secs";
+const SCRIPT_PATHS_FILENAME: &str = "acr_paths.txt";
 
 /// One annotation: point in time (time_offset_sec) or range (time_end_sec). Grafana uses time/timeEnd in ms.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -84,6 +85,16 @@ pub fn reset_notes_at_start(dir: &Path) -> std::io::Result<()> {
 pub fn write_elapsed_secs(dir: &Path, elapsed_secs: u64) -> std::io::Result<()> {
     let p = dir.join(ELAPSED_FILENAME);
     std::fs::write(p, elapsed_secs.to_string())
+}
+
+/// Tell the marker scripts in `batch/` which folder and stop file this recorder
+/// uses. They always look in the default folder, since they can't know which
+/// config file the recorder was started with.
+pub fn write_script_paths(default_dir: &Path, notes_dir: &Path, stop_file: &Path) -> std::io::Result<()> {
+    let full = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let text = format!("notes_dir={}\r\nstop_file={}\r\n", full(notes_dir).display(), full(stop_file).display());
+    std::fs::create_dir_all(default_dir)?;
+    std::fs::write(default_dir.join(SCRIPT_PATHS_FILENAME), text)
 }
 
 /// Read up to NOTES_MAX_BYTES from a path, return trimmed string.
@@ -205,6 +216,29 @@ fn parse_annotation_line(line: &str) -> Option<(f64, String, String)> {
     Some((time_offset_sec, tag, text))
 }
 
+/// True if a marker line starts with a time, `[2026-12-30 17:01:46]` in local
+/// time, that is not within the recording. All runs of a session share one
+/// `acr_notes`, and `[elapsed Ns]` alone doesn't say which run is meant.
+fn is_marker_of_another_run(line: &str, recording_start_utc: &str, recording_end_utc: &str) -> bool {
+    use chrono::{DateTime, Duration, Local, NaiveDateTime, TimeZone};
+    let marked = line
+        .trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .and_then(|(time, _)| NaiveDateTime::parse_from_str(time.trim(), "%Y-%m-%d %H:%M:%S").ok())
+        .and_then(|time| Local.from_local_datetime(&time).earliest());
+    let (Some(marked), Ok(start), Ok(end)) = (
+        marked,
+        DateTime::parse_from_rfc3339(recording_start_utc),
+        DateTime::parse_from_rfc3339(recording_end_utc),
+    ) else {
+        return false;
+    };
+    // The marker's time has whole seconds only.
+    let rounding = Duration::seconds(1);
+    marked < start - rounding || marked > end + rounding
+}
+
 /// Seconds to extend the notes window before recording start and after recording end.
 const NOTES_WINDOW_PADDING_SECS: i64 = 10;
 
@@ -243,6 +277,9 @@ pub fn load_notes_from_acr_notes(
         } else if is_voicenote_outside_window(line, &window_start, &window_end) {
             continue; // Voicenote outside window – skip
         } else if let Some((time_offset_sec, tag, text)) = parse_annotation_line(line) {
+            if is_marker_of_another_run(line, recording_start_utc, recording_end_utc) {
+                continue;
+            }
             annotations.push(Annotation {
                 time_offset_sec,
                 time_end_sec: None,
@@ -437,6 +474,44 @@ pub fn save_notes_to_json(
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn markers_go_to_the_run_they_were_made_in() {
+        use chrono::{DateTime, Duration, Local, Utc};
+        let dir = TestDir::new("marker_runs");
+        let start: DateTime<Utc> = "2026-12-30T20:00:00.5Z".parse().unwrap();
+        let line = |secs: i64, elapsed: i64, tag: &str| {
+            let at = (start + Duration::seconds(secs)).with_timezone(&Local);
+            format!("[{}] [elapsed {elapsed}s] #marker {tag}#\r\n", at.format("%Y-%m-%d %H:%M:%S"))
+        };
+        // Two runs of 60 s, the second right after the first.
+        let text = line(0, 0, "first")
+            + &line(30, 30, "good")
+            + &line(65, 5, "bad")
+            + "[elapsed 7s] #marker untimed#\r\n";
+        std::fs::write(dir.path().join(NOTES_FILENAME), text).unwrap();
+        let tags = |from: i64, to: i64| {
+            let at = |s: i64| (start + Duration::seconds(s)).to_rfc3339();
+            let (_, found) = load_notes_from_acr_notes(dir.path(), &at(from), &at(to)).unwrap();
+            found.into_iter().map(|a| (a.tag, a.time_offset_sec)).collect::<Vec<_>>()
+        };
+        let own = |tag: &str, t: f64| (tag.to_string(), t);
+        assert_eq!(tags(0, 60), [own("first", 0.0), own("untimed", 7.0), own("good", 30.0)]);
+        assert_eq!(tags(60, 120), [own("bad", 5.0), own("untimed", 7.0)]);
+    }
+
+    #[test]
+    fn scripts_get_full_paths() {
+        let dir = TestDir::new("script_paths");
+        let default_dir = dir.path().join("default");
+        write_script_paths(&default_dir, Path::new("my notes"), &dir.path().join("stop")).unwrap();
+        let text = std::fs::read_to_string(default_dir.join(SCRIPT_PATHS_FILENAME)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let notes = Path::new(lines[0].strip_prefix("notes_dir=").unwrap());
+        assert!(notes.is_absolute() && notes.ends_with("my notes"), "{text}");
+        assert_eq!(lines[1], format!("stop_file={}", dir.path().join("stop").display()));
+    }
 
     #[test]
     fn editing_keeps_every_other_key() {

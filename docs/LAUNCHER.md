@@ -18,6 +18,7 @@ Keep `acr_launcher.exe` in the same folder as the other tools. Build it with `ca
 | Grip Estimator | Runs `acr_grip_estimator` |
 | Telemetry Bridge | Starts and stops the [bridge](BRIDGE.md) |
 | Analysis Export | Runs `acr_analysis_export` once, or as the server the Grafana dashboard links to (port 9876) |
+| Best times | Lists your best result in each of the game's challenges, from its save; read-only |
 | Setups | Shows the setups saved in the game; read-only |
 
 There is no tab for `acr_timing`: it is the same program as `acr_track_match`, without pacenotes.

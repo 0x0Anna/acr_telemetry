@@ -72,7 +72,7 @@ pub(crate) fn init(window: &AppWindow, _state: Rc<RefCell<AppState>>) {
 /// Where the game keeps its setups: `SaveGames\CarSetupsDataSaveSlot.sav`
 /// under `%LOCALAPPDATA%\acr\Saved`. `None` where there is no
 /// `LOCALAPPDATA` (Linux): the user picks the file instead.
-fn default_save_path() -> Option<PathBuf> {
+pub(crate) fn default_save_path() -> Option<PathBuf> {
     save_path_under(std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
 }
 

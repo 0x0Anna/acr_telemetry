@@ -65,6 +65,33 @@ pub fn distance_on_physics_time(
     Ok(interpolate(&times, &knots))
 }
 
+/// Time of every graphics sample in seconds after the first physics sample, on
+/// the same scale as the exported physics times. If the streams can't be
+/// matched, the samples are spread evenly over the recording, and the second
+/// value says why. `physics` must have capture times (`ensure_capture_times`).
+pub fn graphics_times(
+    physics: &[PhysicsRecord],
+    graphics: &[GraphicsRecord],
+) -> (Vec<f64>, Option<String>) {
+    let times: Vec<f64> = physics.iter().map(|r| r.capture_time_sec).collect();
+    let (Some(first), Some(last)) = (times.first(), times.last()) else {
+        return (vec![0.0; graphics.len()], Some("no physics samples".into()));
+    };
+    let matched = if graphics.len() < 2 {
+        Err("too few samples".into())
+    } else {
+        graphics_sample_positions(&times, graphics.len())
+            .and_then(|at| check_positions(physics, graphics, &at).map(|()| at))
+    };
+    match matched {
+        Ok(at) => (at.iter().map(|&i| times[i] - first).collect(), None),
+        Err(reason) => {
+            let step = (last - first).max(0.0) / graphics.len().saturating_sub(1).max(1) as f64;
+            ((0..graphics.len()).map(|i| i as f64 * step).collect(), Some(reason))
+        }
+    }
+}
+
 /// Index into `times` of the physics sample each of `count` graphics samples
 /// was taken with.
 fn graphics_sample_positions(times: &[f64], count: usize) -> Result<Vec<usize>, String> {
@@ -267,6 +294,29 @@ mod tests {
         graphics.truncate(graphics.len() - graphics.len() * 9 / 1000);
         let err = distance_on_physics_time(&physics, &graphics).unwrap_err();
         assert!(err.contains("positions disagree"), "{err}");
+    }
+
+    #[test]
+    fn graphics_times_follow_the_capture_clock() {
+        let times = uneven_times(60_000);
+        let (mut physics, graphics) = record(&times, |t| 25.0 * t);
+        let (at, problem) = graphics_times(&physics, &graphics);
+        assert_eq!(problem, None);
+        assert_eq!(at.len(), graphics.len());
+        for (t, g) in at.iter().zip(&graphics) {
+            let expected = f64::from(g.distance_traveled) / 25.0 - times[0];
+            assert!((t - expected).abs() < 0.02, "{t} vs {expected}");
+        }
+
+        // A sidecar that lost its second half can't be matched.
+        let (at, problem) = graphics_times(&physics, &graphics[..graphics.len() / 2]);
+        assert!(problem.unwrap().contains("line up"));
+        assert!((at.last().unwrap() - (times.last().unwrap() - times[0])).abs() < 1e-6);
+
+        assert_eq!(graphics_times(&physics, &graphics[..1]).0, vec![0.0]);
+        assert!(graphics_times(&physics, &[]).0.is_empty());
+        physics.clear();
+        assert_eq!(graphics_times(&physics, &graphics[..2]).0, vec![0.0, 0.0]);
     }
 
     #[test]

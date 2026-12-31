@@ -518,16 +518,18 @@ fn quote_row(row: &[String]) -> String {
 }
 
 
-/// Write graphics records to CSV.
+/// Write graphics records to CSV. `times`: seconds after the first physics
+/// sample, one per record (`distance::graphics_times`).
 pub fn write_graphics_csv(
     w: &mut impl Write,
     records: &[GraphicsRecord],
-    sample_rate_hz: u32,
+    times: &[f64],
     recording_start_utc: Option<&str>,
 ) -> std::io::Result<()> {
-    let dt = 1.0 / sample_rate_hz as f64;
-    let duration_secs = records.len() as f64 * dt;
-    
+    let duration_secs = times.last().copied().unwrap_or(0.0);
+    let dt = duration_secs / times.len().saturating_sub(1).max(1) as f64;
+    let rate = if dt > 0.0 { 1.0 / dt } else { 0.0 };
+
     let (date, time) = crate::utc_time::motec_log_date_time(recording_start_utc);
     
     let names = vec![
@@ -604,7 +606,7 @@ pub fn write_graphics_csv(
     writeln!(w, "DateTime,{} {}", date, time)?;
     writeln!(w, "Event,Graphics Recording")?;
     writeln!(w, "Session,Graphics")?;
-    writeln!(w, "Comment,Graphics data at ~{} Hz", sample_rate_hz)?;
+    writeln!(w, "Comment,Graphics data at ~{rate:.0} Hz")?;
     writeln!(w, "Duration,{:.3}", duration_secs)?;
     writeln!(w, "Range,0,{:.3}", duration_secs)?;
     writeln!(w, "Interval,{:.6}", dt)?;
@@ -614,8 +616,7 @@ pub fn write_graphics_csv(
     
     let b = |x: bool| if x { 1 } else { 0 };
     
-    for (i, r) in records.iter().enumerate() {
-        let time_offset = i as f64 * dt;
+    for (r, time_offset) in records.iter().zip(times) {
         let row = vec![
             format!("{:.6}", time_offset),
             format!("{}", r.packet_id),
@@ -714,6 +715,17 @@ pub fn write_graphics_csv(
 mod tests {
     use super::*;
     use crate::record::test_support::minimal_physics_record;
+
+    #[test]
+    fn graphics_rows_carry_the_given_times() {
+        let records = vec![crate::record::test_support::minimal_graphics_record(); 3];
+        let mut out = Vec::new();
+        write_graphics_csv(&mut out, &records, &[0.0, 0.5, 2.0], None).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("Duration,2.000"), "{text}");
+        let last = text.lines().last().unwrap();
+        assert!(last.trim_start_matches('"').starts_with("2.000000"), "{last}");
+    }
 
     #[test]
     fn duration_and_end_time_use_capture_times() {

@@ -117,7 +117,7 @@ Not available with `--motec` / `acr_motec`.
 ## Stopping the recorder
 
 - **Ctrl+C** in the terminal  
-- Create the **stop file** (default path printed at startup); **`acr_stop.bat`** in **`batch/`** creates it in the configured notes area  
+- Create the **stop file** (default path printed at startup); **`acr_stop.bat`** in **`batch/`** creates it for you  
 
 On startup, an existing stop file at the resolved path is **removed** so a stale stop does not exit immediately.
 

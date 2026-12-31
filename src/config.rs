@@ -394,10 +394,13 @@ pub fn resolve_stop_file_path(cfg: &RecorderConfig) -> PathBuf {
 pub fn resolve_notes_dir(cfg: &RecorderConfig) -> PathBuf {
     match &cfg.notes_dir {
         Some(s) if !s.is_empty() => resolve_path(s),
-        _ => dirs::config_dir()
-            .map(|d| d.join("acr_telemetry"))
-            .unwrap_or_else(|| PathBuf::from(".")),
+        _ => default_notes_dir(),
     }
+}
+
+/// `%APPDATA%/acr_telemetry`: where the batch scripts look first.
+pub fn default_notes_dir() -> PathBuf {
+    dirs::config_dir().map_or_else(|| PathBuf::from("."), |d| d.join("acr_telemetry"))
 }
 
 /// Base directory for resolving relative config paths: executable directory, or CWD if unavailable.

@@ -750,13 +750,13 @@ fn export_single(
 
         let graphics_path = input.with_extension("graphics.rkyv");
         if graphics_path.exists() {
-            let (graphics_sample_rate, graphics_records) =
+            let (_, graphics_records) =
                 acr_recorder::export::rkyv_reader::read_graphics_rkyv(&graphics_path)?;
             acr_recorder::export::sqlite_export::export_graphics_to_sqlite(
                 sqlite_db,
                 rid,
                 &graphics_records,
-                graphics_sample_rate,
+                &graphics_times_or_warn(&records, &graphics_records),
             )?;
             eprintln!("Exported {} graphics samples", graphics_records.len());
         }
@@ -793,14 +793,14 @@ fn export_single(
         w.flush()?;
         eprintln!("Wrote {}", csv_path.display());
 
-        if let Some((graphics_records, graphics_sample_rate)) = &graphics {
+        if let Some((graphics_records, _)) = &graphics {
             let graphics_csv_path = out_dir.join(format!("{}.graphics.csv", stem));
             let f = File::create(&graphics_csv_path)?;
             let mut w = BufWriter::new(f);
             acr_recorder::export::motec_csv::write_graphics_csv(
                 &mut w,
                 graphics_records,
-                *graphics_sample_rate,
+                &graphics_times_or_warn(&records, graphics_records),
                 meta.recording_start_utc.as_deref(),
             )?;
             w.flush()?;
@@ -828,6 +828,18 @@ fn export_single(
     }
 
     Ok(())
+}
+
+/// When each graphics sample was taken, with a warning if that is an estimate.
+fn graphics_times_or_warn(
+    physics: &[acr_recorder::record::PhysicsRecord],
+    graphics: &[acr_recorder::record::GraphicsRecord],
+) -> Vec<f64> {
+    let (times, problem) = acr_recorder::export::distance::graphics_times(physics, graphics);
+    if let Some(reason) = problem.filter(|_| !graphics.is_empty()) {
+        eprintln!("Graphics times are estimated: {reason}");
+    }
+    times
 }
 
 fn export_shapefile_points(

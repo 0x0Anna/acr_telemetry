@@ -24,6 +24,7 @@ use slint::ComponentHandle;
 
 pub mod analysis_export_panel;
 mod background;
+mod best_times;
 mod chime;
 pub mod export_panel;
 pub mod grip_estimator_panel;
@@ -179,6 +180,7 @@ fn main() -> Result<(), slint::PlatformError> {
     sde::init(&window);
     recordings_panel::init(&window, state.clone());
     setups_panel::init(&window, state.clone());
+    best_times::init(&window);
 
     recorder_panel::start_if_automatic(&window, &state);
 
