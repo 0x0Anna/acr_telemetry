@@ -180,6 +180,8 @@ fn main() -> Result<(), slint::PlatformError> {
     recordings_panel::init(&window, state.clone());
     setups_panel::init(&window, state.clone());
 
+    recorder_panel::start_if_automatic(&window, &state);
+
     let poll_running = Arc::new(AtomicBool::new(true));
     spawn_status_poll(&window, poll_running.clone());
 

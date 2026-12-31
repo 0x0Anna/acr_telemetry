@@ -119,6 +119,22 @@ pub struct RecorderConfig {
     /// Record GraphicsMap data (~60 Hz) alongside physics. Used for Grafana (e.g. distance_traveled).
     #[serde(default = "default_record_graphics")]
     pub record_graphics: bool,
+    /// Keep running and write one file per stage run. Takes the place of ring mode.
+    #[serde(default)]
+    pub auto_stage_recording: bool,
+    /// Automatic stage recording: acr_launcher starts the recorder when it opens.
+    #[serde(default = "default_start_with_launcher")]
+    pub start_with_launcher: bool,
+    /// Automatic stage recording: keep runs that ended before the end of the stage.
+    #[serde(default = "default_save_incomplete")]
+    pub save_incomplete: bool,
+    /// Automatic stage recording: discard runs with less driving time than this.
+    #[serde(default = "default_min_stage_secs")]
+    pub min_stage_secs: u32,
+    /// Automatic stage recording: delete its recordings after this many days,
+    /// unless they have a label or notes. 0 = keep them all.
+    #[serde(default)]
+    pub retention_days: u32,
     /// Enable ring mode: recorder runs continuously and rotates between slot files.
     #[serde(default)]
     pub ring_mode: bool,
@@ -144,6 +160,18 @@ pub struct RecorderConfig {
 
 fn default_record_graphics() -> bool {
     true
+}
+
+fn default_start_with_launcher() -> bool {
+    true
+}
+
+fn default_save_incomplete() -> bool {
+    true
+}
+
+fn default_min_stage_secs() -> u32 {
+    10
 }
 
 fn default_ring_slots() -> usize {
@@ -177,6 +205,11 @@ impl Default for RecorderConfig {
             stop_file_path: None,
             notes_dir: None,
             record_graphics: true,
+            auto_stage_recording: false,
+            start_with_launcher: default_start_with_launcher(),
+            save_incomplete: default_save_incomplete(),
+            min_stage_secs: default_min_stage_secs(),
+            retention_days: 0,
             ring_mode: false,
             ring_slots: default_ring_slots(),
             ring_prefix: default_ring_prefix(),

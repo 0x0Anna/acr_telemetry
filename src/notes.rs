@@ -50,6 +50,9 @@ pub struct RecordingNotesJson {
     /// Short name for the recording, set in the launcher or by acr_export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// How an automatically recorded stage run ended: see `stage_run::StageResult`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_result: Option<String>,
     /// Free-form notes text.
     #[serde(default)]
     pub notes: String,
@@ -413,6 +416,7 @@ pub fn save_notes_to_json(
         recording_start_utc: recording_start_utc.to_string(),
         recording_end_utc: recording_end_utc.to_string(),
         label: None,
+        stage_result: None,
         notes: notes_body,
         fields,
         annotations,

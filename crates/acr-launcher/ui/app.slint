@@ -1,12 +1,13 @@
 import { TabWidget, VerticalBox, HorizontalBox, Button, CheckBox, LineEdit, TextEdit, ScrollView, ComboBox, ListView } from "std-widgets.slint";
 
-// Small rally-dashboard-style indicator lamp: dark/unlit at rest, red and
-// glowing when `lit` is true. Layered as housing -> lens -> highlight so
+// Small rally-dashboard-style indicator lamp: dark/unlit at rest, glowing
+// when `lit` is true: red, or amber with `waiting`. Layered as housing -> lens -> highlight so
 // the "glow" and "lens flare" read as physical light rather than a flat
-// color swap. Used by the Record tab to show recorder-running at a
-// glance without relying on the text status pill alone.
+// color swap. Used by the Record tab to show at a glance whether
+// the recorder is writing or only waiting.
 component RecordingLamp inherits Rectangle {
     in property <bool> lit: false;
+    in property <bool> waiting: false;
     width: 26px;
     height: 26px;
 
@@ -17,9 +18,9 @@ component RecordingLamp inherits Rectangle {
         width: 26px;
         height: 26px;
         border-radius: 13px;
-        background: #ff2020;
+        background: root.waiting ? #ff9a10 : #ff2020;
         opacity: root.lit ? 0.5 : 0;
-        drop-shadow-color: #ff3030;
+        drop-shadow-color: root.waiting ? #ffa020 : #ff3030;
         drop-shadow-blur: root.lit ? 12px : 0px;
         animate opacity, drop-shadow-blur { duration: 250ms; easing: ease-out; }
     }
@@ -36,16 +37,16 @@ component RecordingLamp inherits Rectangle {
         border-color: #3c3c3c;
     }
 
-    // The lens itself: dull red-grey when idle, saturated glossy red when lit.
+    // The lens itself: dull red-grey when idle, saturated and glossy when lit.
     Rectangle {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         width: 14px;
         height: 14px;
         border-radius: 7px;
-        background: root.lit ? #ff2b2b : #3a2020;
+        background: !root.lit ? #3a2020 : root.waiting ? #ffa21a : #ff2b2b;
         border-width: 1px;
-        border-color: root.lit ? #ffb0b0 : #2a2020;
+        border-color: !root.lit ? #2a2020 : root.waiting ? #ffe0a8 : #ffb0b0;
         animate background, border-color { duration: 250ms; easing: ease-out; }
 
         // Lens-flare highlight: a small bright fleck offset toward the
@@ -279,6 +280,10 @@ export component AppWindow inherits Window {
     in-out property <string> recorder-raw-output-dir: "";
     in-out property <string> recorder-notes-dir: "";
     in-out property <bool> recorder-record-graphics: true;
+    in-out property <bool> recorder-auto-stage: false;
+    in-out property <bool> recorder-start-with-launcher: true;
+    in-out property <bool> recorder-save-incomplete: true;
+    in-out property <string> recorder-retention-days: "0";
     in-out property <bool> recorder-ring-mode: false;
     in-out property <string> recorder-ring-slots: "8";
     in-out property <string> recorder-ring-prefix: "acc_ring";
@@ -292,6 +297,8 @@ export component AppWindow inherits Window {
     // substring-matching the subprocess's stderr (see recorder_panel.rs),
     // a one-line save/error message, and a scrolling raw-output log.
     in-out property <bool> recorder-running: false;
+    // Samples are being written; while running without this, it waits.
+    in-out property <bool> recorder-writing: false;
     in-out property <string> recorder-status-pill: "Idle";
     in-out property <string> recorder-status-text: "";
     in-out property <string> recorder-log-text: "";
@@ -646,8 +653,42 @@ export component AppWindow inherits Window {
                             }
                             CheckBox {
                                 text: "Ring mode";
+                                enabled: !root.recorder-auto-stage || root.recorder-motec-mode;
                                 checked <=> root.recorder-ring-mode;
                             }
+                        }
+
+                        HorizontalBox {
+                            alignment: start;
+                            CheckBox {
+                                text: "Record every stage automatically";
+                                enabled: !root.recorder-motec-mode;
+                                checked <=> root.recorder-auto-stage;
+                            }
+                            CheckBox {
+                                text: "Start with the launcher";
+                                enabled: root.recorder-auto-stage && !root.recorder-motec-mode;
+                                checked <=> root.recorder-start-with-launcher;
+                            }
+                            CheckBox {
+                                text: "Save incomplete runs";
+                                enabled: root.recorder-auto-stage && !root.recorder-motec-mode;
+                                checked <=> root.recorder-save-incomplete;
+                            }
+                            Text {
+                                text: "Days to keep (0 = always):";
+                                vertical-alignment: center;
+                            }
+                            LineEdit {
+                                enabled: root.recorder-auto-stage && !root.recorder-motec-mode;
+                                text <=> root.recorder-retention-days;
+                                width: 60px;
+                            }
+                        }
+                        Text {
+                            text: "Automatic: one file per stage run, until you press Stop. Changes apply once saved, the next time recording starts. After the days to keep, automatic recordings without a label or notes are deleted.";
+                            wrap: word-wrap;
+                            font-size: 11px;
                         }
 
                         HorizontalBox {
@@ -723,6 +764,7 @@ export component AppWindow inherits Window {
                             alignment: start;
                             RecordingLamp {
                                 lit: root.recorder-running;
+                                waiting: !root.recorder-writing;
                             }
                             Text {
                                 text: root.recorder-status-pill;

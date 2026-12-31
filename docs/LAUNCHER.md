@@ -31,6 +31,16 @@ One key or button starts and stops: it always does the opposite of the current s
 - **Keyboard:** choose a key, with Ctrl, Alt or Shift if you like, then **Set**. It works while the game has the focus.
 - **Controller or button box** (Windows only): press **Bind**, then the button.
 
+## Automatic recording
+
+On the Record tab, tick **Record every stage automatically**. After you press **Start**, each stage run becomes its own recording until you press **Stop**. The lamp is amber while it waits for a stage and red while it writes one.
+
+- **Start with the launcher**: start recording each time the launcher opens. Untick it to always press **Start** yourself.
+- **Save incomplete runs**: also keep runs known to have been restarted or left before the end of the stage. On a stage where the end is not known yet, all runs are kept. They show as "Incomplete run" in the Recordings tab, and searching for "incomplete" finds them.
+- **Days to keep**: older automatic recordings are deleted, except those with a label or notes. 0 keeps them all.
+
+Ticking a box changes nothing until you press **Save settings** or **Start**. A recorder that is already running keeps its settings until its next start. Details are in [RECORDER.md](RECORDER.md#automatic-stage-recording).
+
 ## Recordings
 
 - **Delete…** deletes the ticked recordings, or the selected one if none is ticked. The box in the header ticks the whole list. A search unticks what it hides.

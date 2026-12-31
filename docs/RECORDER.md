@@ -64,6 +64,11 @@ When graphics recording is on, stderr notes that GraphicsMap recording is enable
 | **`notes_dir`** | OS default notes area (`%APPDATA%\acr_telemetry` on Windows, `~/.config/acr_telemetry` on Linux) | Where **`acr_elapsed_secs`**, stop helpers, and integration files used with **acr_export** / batch scripts live. |
 | **`stop_file_path`** | Default stop file under the config-dir `acr_telemetry` folder | If this file **exists**, the recorder stops and removes it. Override to put `acr_stop` somewhere else. |
 | **`record_graphics`** | `true` | Enables **`<stem>.graphics.rkyv`** alongside each physics file (unless overridden by CLI). |
+| **`auto_stage_recording`** | `false` | If **`true`**, keeps running and writes one file per stage run; see [Automatic stage recording](#automatic-stage-recording). `ring_mode` is then ignored. |
+| **`start_with_launcher`** | `true` | Automatic only: `acr_launcher` starts the recorder when it opens. |
+| **`save_incomplete`** | `true` | Automatic only: keep runs known to have ended before the end of the stage. |
+| **`min_stage_secs`** | `10` | Automatic only: discard runs with less driving time than this. Standing doesn't count. |
+| **`retention_days`** | `0` | Automatic only: delete automatic recordings after this many days. `0` keeps them all. |
 | **`ring_mode`** | `false` | If **`true`**, writes rotating slot files **`<prefix>_slot_NN.rkyv`** instead of a single timestamped `acc_physics_<unix>.rkyv` per run. |
 | **`ring_slots`** | `8` | Number of ring slots (clamped to at least **2** when ring mode is on). Oldest slot is overwritten after wrap-around. |
 | **`ring_prefix`** | `acc_ring` | Prefix for slot filenames and **`<prefix>.state.json`** (current/previous slot metadata). |
@@ -76,6 +81,36 @@ When graphics recording is on, stderr notes that GraphicsMap recording is enable
 
 - **Normal mode:** `acc_physics_<unix_timestamp>.rkyv` under `raw_output_dir`, plus optional `acc_physics_<ts>.graphics.rkyv` and metadata `*.json` as implemented in the recorder.  
 - **Ring mode:** files like `acc_ring_slot_00.rkyv` … `acc_ring_slot_07.rkyv` and **`acc_ring.state.json`** for tooling to see active slots.
+
+- **Automatic stage recording:** `acr_stage_<unix_timestamp>.rkyv` per run, with the same sidecars.
+
+---
+
+## Automatic stage recording
+
+With **`auto_stage_recording = true`** the recorder waits for a stage, records it, and waits for the next one until it is stopped.
+
+The game does not report the start or finish of a stage, so the recorder works them out:
+
+- **Start:** the first driving data, normally at the start line.
+- **End:** 15 s without driving data (results, menu), a restart (the distance goes back to the start), another stage or car, or stopping the recorder.
+- **Finished:** the run ended where the stage ends. The game doesn't say where that is (`track_spline_length` is the whole route, and most stages are a part of it), so the recorder learns it: finished runs all end within a few metres of each other.
+  - Two runs ended at the farthest place any run of the stage got to: that is the end. Runs ending within 200 m of it are **finished**.
+  - A run that ended more than 200 m before the farthest one is **incomplete**.
+  - Otherwise the result is **unknown**, and the run is always kept. This is normal for the first finish on a stage; the next one also corrects the result of the first.
+  - A run over at least 90 % of the whole route is finished without any of this.
+
+The ends are kept in **`acr_stage_ends.json`** in `raw_output_dir`. It is made from the recordings there the first time, and can be deleted to make it again.
+
+A pause does not split a run. Because a pause and leaving the stage look the same, the file of a run that is not known to be finished stays open until driving goes on, another run starts, or the recorder is stopped.
+
+The result is saved as **`stage_result`** (`finished`, `incomplete` or `unknown`) in `<stem>.notes.json`.
+
+**What gets deleted:** runs shorter than `min_stage_secs`, runs that are incomplete when they end if `save_incomplete = false`, and runs older than `retention_days`. Age counts from the last write to the `.rkyv`, and is checked when the recorder starts and after each run. Never deleted: recordings with a label or notes, recordings made without automatic mode, exported files and database rows.
+
+A run cut off by a crash keeps everything up to about the last second. It has no `stage_result` and counts as neither finished nor incomplete.
+
+Not available with `--motec` / `acr_motec`.
 
 ---
 

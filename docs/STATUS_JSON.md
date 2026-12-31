@@ -19,11 +19,12 @@ Supported by `acr_recorder` (also with `--motec`), `acr_motec`, `acr_telemetry_b
 
 | `state` | Meaning | `data` |
 |---------|---------|--------|
-| `starting` | Process is up | recorder, motec: `file`, `stop_file` |
+| `starting` | Process is up | recorder, motec: `file`, `stop_file`; no `file` with `auto_stage_recording` |
 | `waiting` | Waiting for the game | track match: `stop_file` |
 | `connected` | Connected to the game | track match: `track`, `car` |
 | `idle` | Connected, but no driving data for 1 s (menu, pause) | |
 | `recording` | Samples are being written. Sent again when the file or track changes | recorder: `file`, `track`, `car`; motec: `file` |
+| `saved` | A stage run was saved; recording goes on or waits. Not a state change | recorder with `auto_stage_recording`: `file`, `result` |
 | `running` | Server is up | bridge: `rate_hz`, `http`, `udp`, `stop_file`; analysis: `port`, `url`, `stop_file` |
 | `track_locked` | Track identified | `track`, `car` |
 | `armed` | A stage run is armed or under way | `track`, `car` |

@@ -12,6 +12,7 @@
 
 ## Known gaps
 
+- **Automatic stage recording**: tried in the game on two stages. A stage driven in the opposite direction has not been tried; the distance has to count up.
 - **Distance** needs graphics recording to be on (`record_graphics`).
 - The game's stage clock was empty in the graphics recording when only the first sector was driven.
 - **MoTeC:** the fields of the graphics recording (lap, session, flags, weather, pit; about 70) are not exported to `.ld`.

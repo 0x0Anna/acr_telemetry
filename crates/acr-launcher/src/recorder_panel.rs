@@ -39,6 +39,10 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
                     if let Some(w) = warning {
                         status = format!("{status} ({w})");
                     }
+                    if window.get_recorder_running() {
+                        // The recorder reads its settings only when it starts.
+                        status.push_str("\nApplies the next time recording starts. Press Stop to end recording now.");
+                    }
                     window.set_recorder_status_text(status.into());
                     // The Recordings tab reads the settings to show the new folder.
                     drop(app_state);
@@ -101,6 +105,26 @@ pub(crate) fn init(window: &AppWindow, state: Rc<RefCell<AppState>>) {
     }
 }
 
+/// With automatic stage recording on, start the recorder together with the
+/// launcher, unless `start_with_launcher` is off; it waits for the game and then for each stage. Call when all
+/// panels are set up. Not if one is running already: both would record.
+pub(crate) fn start_if_automatic(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    if !starts_with_launcher(&state.borrow().config.recorder) {
+        return;
+    }
+    if process::is_process_running(process::platform_binary_name("acr_recorder.exe")) {
+        window.set_recorder_status_text(
+            "acr_recorder is already running outside this launcher, so it was not started again.".into(),
+        );
+        return;
+    }
+    start_recording(window, None);
+}
+
+fn starts_with_launcher(cfg: &acr_recorder::config::RecorderConfig) -> bool {
+    cfg.auto_stage_recording && cfg.start_with_launcher
+}
+
 /// Push `cfg.recorder`'s fields into the Record tab's editable properties.
 /// Called once at startup (before any callback is wired up) to pre-fill
 /// the form from the on-disk `acr_recorder.toml`.
@@ -109,6 +133,10 @@ fn sync_config_to_ui(window: &AppWindow, cfg: &acr_recorder::config::Config) {
     window.set_recorder_raw_output_dir(r.raw_output_dir.clone().into());
     window.set_recorder_notes_dir(r.notes_dir.clone().unwrap_or_default().into());
     window.set_recorder_record_graphics(r.record_graphics);
+    window.set_recorder_auto_stage(r.auto_stage_recording);
+    window.set_recorder_start_with_launcher(r.start_with_launcher);
+    window.set_recorder_save_incomplete(r.save_incomplete);
+    window.set_recorder_retention_days(r.retention_days.to_string().into());
     window.set_recorder_ring_mode(r.ring_mode);
     window.set_recorder_ring_slots(r.ring_slots.to_string().into());
     window.set_recorder_ring_prefix(r.ring_prefix.clone().into());
@@ -132,14 +160,29 @@ fn apply_ui_to_config(window: &AppWindow, cfg: &mut acr_recorder::config::Config
     };
 
     r.record_graphics = window.get_recorder_record_graphics();
+    r.auto_stage_recording = window.get_recorder_auto_stage();
+    r.start_with_launcher = window.get_recorder_start_with_launcher();
+    r.save_incomplete = window.get_recorder_save_incomplete();
     r.ring_mode = window.get_recorder_ring_mode();
 
-    let mut warning = None;
+    let mut warnings = Vec::new();
+    let days_text = window.get_recorder_retention_days().to_string();
+    match days_text.trim().parse::<u32>() {
+        Ok(days) => r.retention_days = days,
+        Err(_) => {
+            // Show what applies: this setting deletes files.
+            window.set_recorder_retention_days(r.retention_days.to_string().into());
+            warnings.push(format!(
+                "days to keep \"{days_text}\" isn't a whole number; kept {}",
+                r.retention_days
+            ));
+        }
+    }
     let slots_text = window.get_recorder_ring_slots().to_string();
     match slots_text.parse::<usize>() {
         Ok(slots) => r.ring_slots = slots.max(2),
         Err(_) => {
-            warning = Some(format!(
+            warnings.push(format!(
                 "ring slots \"{slots_text}\" isn't a number; kept {}",
                 r.ring_slots
             ));
@@ -156,7 +199,7 @@ fn apply_ui_to_config(window: &AppWindow, cfg: &mut acr_recorder::config::Config
         cfg.export.motec.profile = profile;
     }
 
-    warning
+    (!warnings.is_empty()).then(|| warnings.join("; "))
 }
 
 /// Where `acr_recorder.toml` is written back to: next to the launcher's
@@ -218,6 +261,10 @@ fn patch_document(
         }
     }
     recorder.insert("record_graphics", value(cfg.recorder.record_graphics));
+    recorder.insert("auto_stage_recording", value(cfg.recorder.auto_stage_recording));
+    recorder.insert("start_with_launcher", value(cfg.recorder.start_with_launcher));
+    recorder.insert("save_incomplete", value(cfg.recorder.save_incomplete));
+    recorder.insert("retention_days", value(i64::from(cfg.recorder.retention_days)));
     recorder.insert("ring_mode", value(cfg.recorder.ring_mode));
     recorder.insert("ring_slots", value(cfg.recorder.ring_slots as i64));
     recorder.insert("ring_prefix", value(cfg.recorder.ring_prefix.clone()));
@@ -262,6 +309,7 @@ fn start_recording(window: &AppWindow, config_warning: Option<String>) {
     window.set_recorder_log_text("".into());
     window.set_recorder_status_text("".into());
     window.set_recorder_status_pill("Starting…".into());
+    window.set_recorder_writing(false);
     window.set_recorder_running(true);
     append_log(window, &format!("Started {binary_name}"));
     if let Some(w) = config_warning {
@@ -290,6 +338,7 @@ fn start_recording(window: &AppWindow, config_warning: Option<String>) {
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = window_weak.upgrade() {
                 window.set_recorder_running(false);
+                window.set_recorder_writing(false);
                 let line = match result.exit_code {
                     Some(code) => format!("Process exited (code {code})"),
                     None => "Process exited".to_string(),
@@ -320,7 +369,11 @@ fn legacy_status(line: &str) -> Option<Update> {
 }
 
 fn apply_status(window: &AppWindow, update: Update) {
+    if update.saved {
+        window.invoke_recordings_refresh();
+    }
     if let Some(pill) = update.pill {
+        window.set_recorder_writing(is_writing(&pill));
         window.set_recorder_status_pill(pill.into());
     }
     if let Some(problem) = update.problem {
@@ -329,6 +382,11 @@ fn apply_status(window: &AppWindow, update: Update) {
     if let Some(line) = update.log {
         append_log(window, &line);
     }
+}
+
+/// Whether the pill says that samples are being written, for the lamp.
+fn is_writing(pill: &str) -> bool {
+    pill.starts_with("Recording")
 }
 
 fn append_log(window: &AppWindow, line: &str) {
@@ -355,13 +413,46 @@ mod tests {
         let mut cfg = acr_recorder::config::Config::default();
         cfg.export.sqlite_db_path = "my.db".into();
         cfg.export.output_dir = "out".into();
+        cfg.recorder.auto_stage_recording = true;
+        cfg.recorder.start_with_launcher = false;
+        cfg.recorder.save_incomplete = false;
+        cfg.recorder.retention_days = 30;
         patch_document(&mut doc, &cfg).unwrap();
         let text = doc.to_string();
         assert!(text.contains("# mine") && text.contains("other = 1") && text.contains("extra = \"x\""));
         let read: acr_recorder::config::Config = toml::from_str(&text).unwrap();
         assert_eq!(read.export.sqlite_db_path, "my.db");
         assert_eq!(read.export.output_dir, "out");
+        let r = &read.recorder;
+        assert!(!r.start_with_launcher);
+        assert_eq!((r.auto_stage_recording, r.save_incomplete, r.retention_days), (true, false, 30));
         assert_eq!(read.recorder.ring_slots, cfg.recorder.ring_slots);
+    }
+
+    #[test]
+    fn only_automatic_recording_starts_with_the_launcher_and_only_if_wanted() {
+        let starts = |text: &str| {
+            let cfg: acr_recorder::config::Config = toml::from_str(text).unwrap();
+            starts_with_launcher(&cfg.recorder)
+        };
+        assert!(!starts(""));
+        assert!(starts("[recorder]\nauto_stage_recording = true\n"));
+        assert!(!starts("[recorder]\nauto_stage_recording = true\nstart_with_launcher = false\n"));
+        assert!(!starts("[recorder]\nstart_with_launcher = true\n"));
+    }
+
+    #[test]
+    fn the_lamp_is_red_only_while_samples_are_written() {
+        let mut tracker = StatusTracker::new(legacy_status);
+        let mut writing = |state: &str, message: &str| {
+            let line = format!(r#"{{"v":1,"tool":"t","state":"{state}","ts":"x","message":"{message}"}}"#);
+            tracker.observe(false, &line).pill.map(|pill| (is_writing(&pill), pill))
+        };
+        assert!(!writing("connected", "Connected to the game").unwrap().0);
+        assert_eq!(writing("idle", "Waiting for a stage"), Some((false, "Waiting for a stage".into())));
+        assert!(writing("recording", "Recording").unwrap().0);
+        assert_eq!(writing("saved", "Stage run saved"), None);
+        assert!(!writing("stopping", "").unwrap().0);
     }
 
     #[test]

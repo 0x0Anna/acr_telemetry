@@ -4,6 +4,17 @@
 raw_output_dir = "telemetry_raw"
 # notes_dir omitted → %APPDATA%\acr_telemetry (matches batch\*.bat)
 record_graphics = true
+# Automatic stage recording: keep running and write one file per stage run (acr_stage_<time>.rkyv).
+# Takes the place of ring mode. See docs/RECORDER.md.
+auto_stage_recording = false
+# Automatic only: acr_launcher starts the recorder when it opens.
+start_with_launcher = true
+# Automatic only: keep runs that were restarted, left or stopped before the end of the stage.
+save_incomplete = true
+# Automatic only: discard runs with less driving time than this (seconds).
+min_stage_secs = 10
+# Automatic only: delete automatic recordings without a label or notes after this many days. 0 = never.
+retention_days = 0
 ring_mode = false
 ring_slots = 8
 ring_prefix = "acc_ring"
